@@ -1,0 +1,140 @@
+import { fireEvent, render, screen } from "@testing-library/react";
+import type { ComponentProps } from "react";
+import { describe, expect, it, vi } from "vitest";
+
+import {
+  MIXED_ACCOUNTS,
+  MIXED_DUES,
+  accountsForShot,
+  duesForShot,
+} from "../dev/cardDueFixture";
+import { AccountsPage } from "./AccountsPage";
+
+const today = new Date(2026, 11, 6);
+
+const noop = {
+  onTab: vi.fn(),
+  onOpenPayment: vi.fn(),
+  onClosePayment: vi.fn(),
+  onOpenNotifications: vi.fn(),
+  onOpenWalletAliases: vi.fn(),
+  onMarkPaid: vi.fn(),
+  onUndoPaid: vi.fn(),
+  onSaveDue: vi.fn(async () => undefined),
+  onResetDue: vi.fn(async () => undefined),
+  onSaveAccount: vi.fn(async () => undefined),
+  onCreateAccount: vi.fn(async () => undefined),
+};
+
+function renderPage(extras: Partial<ComponentProps<typeof AccountsPage>> = {}) {
+  return render(
+    <AccountsPage
+      accounts={MIXED_ACCOUNTS}
+      adapters={[]}
+      dues={MIXED_DUES}
+      today={today}
+      tab=""
+      paymentDueId={null}
+      narrow={false}
+      subscribed={false}
+      saving={false}
+      {...noop}
+      {...extras}
+    />,
+  );
+}
+
+describe("AccountsPage", () => {
+  it("shows card faces, last4 only, due-today, overdue, paid, and compact PayLah", () => {
+    renderPage();
+    expect(screen.getByRole("button", { name: "Cards" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(screen.getAllByText("Citi PremierMiles").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("•••• 4242").length).toBeGreaterThan(0);
+    expect(screen.queryByText(/41111111/)).not.toBeInTheDocument();
+    expect(screen.getAllByText(/Due today/).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/Overdue 3 days/).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/Paid 1 Dec/).length).toBeGreaterThan(0);
+    expect(screen.getAllByText("SGD 1,234.56").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("DBS PayLah").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Other accounts").length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/Closed · 1 hidden/).length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Set due rule").length).toBeGreaterThan(0);
+  });
+
+  it("opens card config with reminder defaults and a wallet-alias link", () => {
+    renderPage();
+    fireEvent.click(
+      screen.getAllByRole("button", { name: /Citi PremierMiles/ })[0]!,
+    );
+    expect(
+      screen.getByRole("dialog", { name: "Citi PremierMiles" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText("Push to your iPhone at 9:00 AM Singapore time"),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/Wallet aliases: 1/)).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Manage →" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/No device will receive these yet/),
+    ).toBeInTheDocument();
+  });
+
+  it("lists payments and opens a record with provenance and Mark paid", () => {
+    const onMarkPaid = vi.fn();
+    renderPage({
+      tab: "payments",
+      paymentDueId: "due-premiermiles",
+      onMarkPaid,
+    });
+    expect(screen.getAllByText(/from statement/).length).toBeGreaterThan(0);
+    fireEvent.click(screen.getAllByRole("button", { name: "Mark paid" })[0]!);
+    expect(onMarkPaid).toHaveBeenCalled();
+  });
+
+  it("shows a missing payment toast state", () => {
+    renderPage({
+      tab: "payments",
+      paymentDueId: "missing-due",
+      missingPayment: true,
+    });
+    expect(
+      screen.getByText("That payment is no longer there."),
+    ).toBeInTheDocument();
+  });
+
+  it("renders empty, no-rule, all-paid and none-upcoming card sets", () => {
+    const { unmount } = renderPage({
+      accounts: accountsForShot("empty-accounts"),
+      dues: duesForShot("empty-accounts"),
+    });
+    expect(screen.getByText("No cards yet.")).toBeInTheDocument();
+    unmount();
+    renderPage({
+      accounts: accountsForShot("no-rule"),
+      dues: duesForShot("no-rule"),
+    });
+    expect(screen.getAllByText("Set due rule").length).toBeGreaterThan(0);
+  });
+
+  it("clamps long names and missing last4 in the worst fixture", () => {
+    renderPage({
+      accounts: accountsForShot("worst"),
+      dues: duesForShot("worst"),
+    });
+    expect(
+      screen.getAllByTitle(
+        "The Extraordinary International Platinum Privileges and Rewards Visa Infinite Card of Singapore",
+      ).length,
+    ).toBeGreaterThan(0);
+    expect(screen.getAllByText("•••• —").length).toBeGreaterThan(0);
+    expect(
+      screen.getAllByText("花旗银行优先里程信用卡").length,
+    ).toBeGreaterThan(0);
+    expect(screen.getAllByText("-").length).toBeGreaterThan(0);
+  });
+});

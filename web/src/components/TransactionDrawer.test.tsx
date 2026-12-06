@@ -167,4 +167,61 @@ describe("TransactionDrawer", () => {
     expect(document.activeElement).toBe(outside);
     outside.remove();
   });
+
+  it("makes the rail, topbar, and stage inert while the phone drawer is open", () => {
+    window.matchMedia = ((query: string) => ({
+      matches: query.includes("max-width"),
+      media: query,
+      onchange: null,
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+      addListener: () => undefined,
+      removeListener: () => undefined,
+      dispatchEvent: () => false,
+    })) as typeof window.matchMedia;
+    const { rerender, unmount } = render(
+      <div className="app">
+        <aside className="rail">
+          <button type="button">Overview</button>
+        </aside>
+        <div className="main">
+          <header className="topbar">
+            <button type="button">Menu</button>
+          </header>
+          <main className="stage">
+            <TransactionDrawer
+              transaction={transaction}
+              categories={[]}
+              draft=""
+              saving={false}
+              onDraft={() => undefined}
+              onSave={() => undefined}
+              onClose={() => undefined}
+            />
+          </main>
+        </div>
+      </div>,
+    );
+    expect(document.querySelector(".rail")).toHaveAttribute("inert");
+    expect(document.querySelector(".topbar")).toHaveAttribute("inert");
+    expect(document.querySelector(".stage")).toHaveAttribute("inert");
+    expect(screen.getByRole("dialog")).not.toHaveAttribute("inert");
+    rerender(
+      <div className="app">
+        <aside className="rail">
+          <button type="button">Overview</button>
+        </aside>
+        <div className="main">
+          <header className="topbar">
+            <button type="button">Menu</button>
+          </header>
+          <main className="stage" />
+        </div>
+      </div>,
+    );
+    expect(document.querySelector(".rail")).not.toHaveAttribute("inert");
+    expect(document.querySelector(".topbar")).not.toHaveAttribute("inert");
+    expect(document.querySelector(".stage")).not.toHaveAttribute("inert");
+    unmount();
+  });
 });

@@ -9,7 +9,7 @@ from uuid import UUID
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, HTTPException, Response
-from pydantic import BaseModel, ConfigDict, Field, HttpUrl
+from pydantic import BaseModel, ConfigDict, Field, HttpUrl, field_serializer
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
@@ -20,6 +20,7 @@ from billzebub.card_payments import (
     due_date_for_cycle,
     due_source,
     materialize_cycles,
+    next_cycles,
     next_due_wires,
     payment_status,
 )
@@ -35,6 +36,17 @@ from billzebub.persistence.models import (
     PushSubscription,
 )
 from billzebub.web_push import PushSender, WebPushSender
+
+SGT = ZoneInfo("Asia/Singapore")
+
+
+def stamp_datetime(value: datetime | None) -> datetime | None:
+    """Normalize API datetimes to Asia/Singapore (+08:00)."""
+    if value is None:
+        return None
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=UTC)
+    return value.astimezone(SGT)
 
 
 class AccountPatch(BaseModel):
@@ -61,7 +73,13 @@ class SubscriptionWire(BaseModel):
     name: str
     created_at: datetime
     last_success_at: datetime | None
+    disabled_at: datetime | None = None
     user_agent: str | None = None
+
+    @field_serializer("created_at", "last_success_at", "disabled_at")
+    def serialize_subscription_times(self, value: datetime | None) -> str | None:
+        stamped = stamp_datetime(value)
+        return None if stamped is None else stamped.isoformat()
 
 
 class FieldSourceWire(BaseModel):
@@ -81,6 +99,11 @@ class PaymentDueWire(BaseModel):
     paid_amount: Decimal | None
     status: str
     source: FieldSourceWire
+
+    @field_serializer("paid_at")
+    def serialize_paid_at(self, value: datetime | None) -> str | None:
+        stamped = stamp_datetime(value)
+        return None if stamped is None else stamped.isoformat()
 
 
 class PaymentDuePatch(BaseModel):
@@ -119,6 +142,7 @@ def _subscription_wire(row: PushSubscription) -> SubscriptionWire:
         name=device_name(row.user_agent),
         created_at=row.created_at,
         last_success_at=row.last_success_at,
+        disabled_at=row.disabled_at,
         user_agent=row.user_agent,
     )
 
@@ -147,13 +171,27 @@ def _payment_wire(session: Session, due: PaymentDue, today: date) -> PaymentDueW
     )
 
 
-def _window(today: date) -> tuple[date, date]:
+def _window(today: date, session: Session | None = None) -> tuple[date, date]:
     start_month = today.month - 3
     start_year = today.year
     while start_month <= 0:
         start_month += 12
         start_year -= 1
-    return date(start_year, start_month, 1), today + timedelta(days=120)
+    start = date(start_year, start_month, 1)
+    end = today + timedelta(days=120)
+    if session is None:
+        return start, end
+    for config in session.scalars(select(CardPaymentConfig)):
+        if config.due_rule_kind is None:
+            continue
+        try:
+            rule = CardPaymentWire.model_validate(config)
+            for _cycle, due in next_cycles(rule, today):
+                if due > end:
+                    end = due
+        except ValueError:
+            continue
+    return start, end
 
 
 def patch_account(database: Database, account_id: UUID, payload: AccountPatch, today: date) -> None:
@@ -279,9 +317,11 @@ def push_router(
     def subscriptions(_identity: Any = owner) -> list[SubscriptionWire]:
         with database.read() as session:
             rows = session.scalars(
-                select(PushSubscription)
-                .where(PushSubscription.disabled_at.is_(None))
-                .order_by(PushSubscription.created_at, PushSubscription.id)
+                select(PushSubscription).order_by(
+                    PushSubscription.disabled_at.is_not(None),
+                    PushSubscription.created_at,
+                    PushSubscription.id,
+                )
             )
             return [_subscription_wire(row) for row in rows]
 
@@ -301,6 +341,7 @@ def push_router(
         errors: dict[str, tuple[int, str]] = {
             "missing": (404, "subscription_not_found"),
             "disabled": (409, "subscription_disabled"),
+            "gone": (410, "subscription_gone"),
             "unconfigured": (503, "push_not_configured"),
             "failed": (502, "push_delivery_failed"),
         }
@@ -315,8 +356,8 @@ def push_router(
         account_id: UUID | None = None,
     ) -> list[PaymentDueWire]:
         day = _today()
-        start, end = _window(day)
         with database.read() as session:
+            start, end = _window(day, session)
             query = (
                 select(PaymentDue)
                 .where(PaymentDue.due_date >= start, PaymentDue.due_date <= end)
@@ -368,7 +409,7 @@ def push_router(
         with database.transaction() as session:
             due = _get_due(session, payment_due_id)
             if due.paid_at is None:
-                due.paid_at = datetime.now(UTC)
+                due.paid_at = datetime.now(SGT)
                 amount = payload.paid_amount if payload is not None else None
                 due.paid_amount = due.statement_balance if amount is None else amount
             return _payment_wire(session, due, _today())

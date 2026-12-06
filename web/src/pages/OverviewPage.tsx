@@ -1,6 +1,13 @@
 import { useId } from "react";
 
-import type { Category, RecurringSummary, Transaction } from "../api";
+import type {
+  Category,
+  FinancialAccount,
+  PaymentDue,
+  RecurringSummary,
+  Transaction,
+} from "../api";
+import { UpcomingStrip } from "../components/accounts/UpcomingStrip";
 import { CategoryRankList } from "../components/CategoryRankList";
 import { MoneyText } from "../components/MoneyText";
 import { UserLabel } from "../components/UserLabel";
@@ -41,6 +48,11 @@ export function OverviewPage({
   summary,
   proposedCount,
   onOpenRecurrings,
+  accounts = [],
+  dues = [],
+  onOpenPayments,
+  onOpenAccounts,
+  onMarkPaid,
 }: {
   transactions: Transaction[];
   reviewCount: number;
@@ -61,6 +73,11 @@ export function OverviewPage({
   summary: RecurringSummary | null;
   proposedCount: number;
   onOpenRecurrings: () => void;
+  accounts?: FinancialAccount[];
+  dues?: PaymentDue[];
+  onOpenPayments?: (dueId?: string) => void;
+  onOpenAccounts?: () => void;
+  onMarkPaid?: (id: string) => void;
 }) {
   const fresh = useEntrance("overview");
   const monthId = useId();
@@ -184,6 +201,15 @@ export function OverviewPage({
           </button>
         </section>
       </div>
+
+      <UpcomingStrip
+        accounts={accounts}
+        dues={dues}
+        today={today}
+        onOpenPayments={onOpenPayments ?? (() => {})}
+        onOpenAccounts={onOpenAccounts ?? (() => {})}
+        onMarkPaid={onMarkPaid ?? (() => {})}
+      />
 
       {summary !== null ? (
         <section

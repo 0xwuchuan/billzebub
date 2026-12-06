@@ -66,6 +66,25 @@ export type FinancialAccountAlias = {
   display_label: string;
 };
 
+export type NextDue = {
+  date: string;
+  source: string;
+};
+
+export type CardPaymentConfig = {
+  network: string | null;
+  colour: string | null;
+  statement_close_day: number | null;
+  due_rule_kind: "fixed_day" | "days_after_close" | null;
+  due_day_of_month: number | null;
+  due_days_after_close: number | null;
+  reminders_enabled: boolean;
+  remind_on_due_day: boolean;
+  remind_when_overdue: boolean;
+  reminder_lead_days: number[];
+  next_due: NextDue[];
+};
+
 export type FinancialAccount = {
   id: string;
   slug: string;
@@ -78,6 +97,41 @@ export type FinancialAccount = {
   password_configured: boolean;
   inbox_ready: boolean;
   aliases: FinancialAccountAlias[];
+  last4?: string | null;
+  card_payment?: CardPaymentConfig | null;
+};
+
+export type PaymentDueSource = {
+  due_date: string;
+  statement_balance: string;
+  minimum_due: string;
+};
+
+export type PaymentDue = {
+  id: string;
+  financial_account_id: string;
+  due_date: string;
+  statement_balance: string | null;
+  minimum_due: string | null;
+  currency: string;
+  paid_at: string | null;
+  paid_amount: string | null;
+  status: "upcoming" | "due_today" | "overdue" | "paid";
+  source: PaymentDueSource;
+};
+
+export type PushDevice = {
+  id: string;
+  name: string;
+  created_at: string;
+  last_success_at: string | null;
+  disabled_at?: string | null;
+  user_agent: string | null;
+};
+
+export type VapidPublicKey = {
+  enabled: boolean;
+  public_key: string | null;
 };
 
 export type StatementAdapter = {
@@ -324,9 +378,12 @@ export type CreateFinancialAccountInput = {
 };
 
 export class ApiError extends Error {
-  constructor(message: string) {
+  code: string | null;
+
+  constructor(message: string, code: string | null = null) {
     super(message);
     this.name = "ApiError";
+    this.code = code;
   }
 }
 
@@ -432,6 +489,117 @@ export async function createFinancialAccount(
     method: "POST",
     headers: mutationHeaders(),
     body: JSON.stringify(input),
+  });
+}
+
+export async function patchFinancialAccount(
+  accountId: string,
+  patch: {
+    display_name?: string;
+    active?: boolean;
+    statement_account_identifier?: string;
+    card_payment?: Partial<CardPaymentConfig> | null;
+  },
+): Promise<FinancialAccount> {
+  return request<FinancialAccount>(`/api/v1/financial-accounts/${accountId}`, {
+    method: "PATCH",
+    headers: mutationHeaders(),
+    body: JSON.stringify(patch),
+  });
+}
+
+export async function getPaymentDues(
+  accountId?: string,
+): Promise<PaymentDue[]> {
+  const query =
+    accountId === undefined
+      ? ""
+      : `?account_id=${encodeURIComponent(accountId)}`;
+  return request<PaymentDue[]>(`/api/v1/payment-dues${query}`);
+}
+
+export async function getPaymentDue(id: string): Promise<PaymentDue> {
+  return request<PaymentDue>(`/api/v1/payment-dues/${id}`);
+}
+
+export async function patchPaymentDue(
+  id: string,
+  patch: {
+    due_date?: string;
+    statement_balance?: string | null;
+    minimum_due?: string | null;
+  },
+): Promise<PaymentDue> {
+  return request<PaymentDue>(`/api/v1/payment-dues/${id}`, {
+    method: "PATCH",
+    headers: mutationHeaders(),
+    body: JSON.stringify(patch),
+  });
+}
+
+export async function markPaymentDuePaid(
+  id: string,
+  paidAmount?: string | null,
+): Promise<PaymentDue> {
+  return request<PaymentDue>(`/api/v1/payment-dues/${id}/paid`, {
+    method: "POST",
+    headers: mutationHeaders(),
+    body: JSON.stringify(
+      paidAmount === undefined ? {} : { paid_amount: paidAmount },
+    ),
+  });
+}
+
+export async function undoPaymentDuePaid(id: string): Promise<PaymentDue> {
+  return request<PaymentDue>(`/api/v1/payment-dues/${id}/undo-paid`, {
+    method: "POST",
+    headers: mutationHeaders(),
+    body: JSON.stringify({}),
+  });
+}
+
+export async function resetPaymentDue(id: string): Promise<PaymentDue> {
+  return request<PaymentDue>(`/api/v1/payment-dues/${id}/reset`, {
+    method: "POST",
+    headers: mutationHeaders(),
+    body: JSON.stringify({}),
+  });
+}
+
+export async function getVapidPublicKey(): Promise<VapidPublicKey> {
+  return request<VapidPublicKey>("/api/v1/push/vapid-public-key");
+}
+
+export async function getPushSubscriptions(): Promise<PushDevice[]> {
+  return request<PushDevice[]>("/api/v1/push-subscriptions");
+}
+
+export async function createPushSubscription(input: {
+  endpoint: string;
+  keys: { p256dh: string; auth: string };
+  user_agent?: string;
+}): Promise<PushDevice> {
+  return request<PushDevice>("/api/v1/push-subscriptions", {
+    method: "POST",
+    headers: mutationHeaders(),
+    body: JSON.stringify(input),
+  });
+}
+
+export async function deletePushSubscription(id: string): Promise<void> {
+  await request<void>(`/api/v1/push-subscriptions/${id}`, {
+    method: "DELETE",
+    headers: mutationHeaders(),
+  });
+}
+
+export async function testPushSubscription(
+  id: string,
+): Promise<{ sent: boolean }> {
+  return request<{ sent: boolean }>(`/api/v1/push-subscriptions/${id}/test`, {
+    method: "POST",
+    headers: mutationHeaders(),
+    body: JSON.stringify({}),
   });
 }
 
@@ -664,20 +832,47 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   if (!response.ok) {
     throw await apiErrorFrom(response);
   }
-  return (await response.json()) as T;
+  if (response.status === 204) {
+    return undefined as T;
+  }
+  const text = await response.text();
+  if (text === "") {
+    return undefined as T;
+  }
+  return JSON.parse(text) as T;
 }
+
+const TEST_PUSH_ERRORS: Record<string, string> = {
+  subscription_not_found: "This device is no longer subscribed.",
+  subscription_disabled: "Notifications for this device are disabled.",
+  push_not_configured: "Push is not configured on the server.",
+  push_delivery_failed: "Couldn't send a test notification. Try again.",
+  subscription_gone: "This device needs re-enabling.",
+};
 
 async function apiErrorFrom(response: Response): Promise<ApiError> {
   try {
     const body = (await response.json()) as {
       title?: unknown;
+      detail?: unknown;
       next_step?: unknown;
+      code?: unknown;
     };
+    const detail = typeof body.detail === "string" ? body.detail : null;
+    const code =
+      (typeof body.code === "string" && body.code) ||
+      (detail !== null && detail in TEST_PUSH_ERRORS ? detail : null);
+    if (code !== null && code in TEST_PUSH_ERRORS) {
+      return new ApiError(TEST_PUSH_ERRORS[code] ?? code, code);
+    }
     if (typeof body.title === "string" && body.title !== "") {
       if (body.next_step === "configure_via_setup") {
-        return new ApiError(`${body.title}. Open Settings to continue.`);
+        return new ApiError(`${body.title}. Open Settings to continue.`, code);
       }
-      return new ApiError(body.title);
+      return new ApiError(body.title, code);
+    }
+    if (detail !== null && detail !== "") {
+      return new ApiError(detail, code);
     }
   } catch {
     return new ApiError(

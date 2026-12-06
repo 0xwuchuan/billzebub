@@ -11,6 +11,7 @@ import {
   ImportsIcon,
   MenuIcon,
   OverviewIcon,
+  AccountsIcon,
   RecurringsIcon,
   ReviewIcon,
   SettingsIcon,
@@ -24,6 +25,7 @@ type NavId =
   | "review"
   | "transactions"
   | "recurrings"
+  | "accounts"
   | "imports"
   | "settings";
 
@@ -84,6 +86,11 @@ export function AppShell({
       label: "Recurrings",
       icon: <RecurringsIcon />,
       count: proposedCount,
+    },
+    {
+      id: "accounts",
+      label: "Accounts",
+      icon: <AccountsIcon />,
     },
     {
       id: "imports",

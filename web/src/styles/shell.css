@@ -565,7 +565,7 @@
   }
 
   .stage {
-    padding-top: 0;
+    padding-block-start: 6px;
     padding-right: calc(var(--bz-space-4) + env(safe-area-inset-right, 0px));
     padding-bottom: calc(var(--bz-space-8) + env(safe-area-inset-bottom, 0px));
     padding-left: calc(var(--bz-space-4) + env(safe-area-inset-left, 0px));
