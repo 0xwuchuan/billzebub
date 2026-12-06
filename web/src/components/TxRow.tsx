@@ -1,6 +1,6 @@
 import type { Category, Transaction } from "../api";
 import { chipParts } from "../lib/categoryTree";
-import { dayMonthLabel } from "../lib/labels";
+import { dayMonthLabel, kindLabel } from "../lib/labels";
 import { formatMoney, formatUnsigned } from "../lib/money";
 import {
   activityAmount,
@@ -56,6 +56,9 @@ export function TxRow({
     ? formatUnsigned(activityAmount(transaction))
     : formatMoney(activityAmount(transaction), true);
   const review = needsCategorization(transaction);
+  const moneyIn = isMoneyIn(transaction);
+  // Ledger sign can print money-in as "−SGD"; name the kind so colour is not the only cue.
+  const kindCue = moneyIn && /^[−-]/.test(amount);
   const rowClass = `tx-row${selected ? " is-selected" : ""}${density === "compact" ? " is-compact" : ""}`;
 
   const counterparty = counterpartyText(transaction.counterparty);
@@ -87,6 +90,9 @@ export function TxRow({
             <ProvisionalBadge />
           ) : null}
           {transfer ? <Badge tone="count">Transfer</Badge> : null}
+          {kindCue ? (
+            <Badge tone="count">{kindLabel(transaction.kind)}</Badge>
+          ) : null}
           {review ? <i className="review-dot" title="Needs review" /> : null}
         </span>
         <span className="tx-amount-side">
@@ -98,8 +104,12 @@ export function TxRow({
             />
           ) : null}
           <strong
-            className={`amount tx-amount${transfer ? " muted" : ""}${isMoneyIn(transaction) ? " is-income" : ""}`}
+            className={`amount tx-amount${transfer ? " muted" : ""}${moneyIn ? " is-income" : ""}`}
+            title={
+              moneyIn ? `Money in · ${kindLabel(transaction.kind)}` : undefined
+            }
           >
+            {moneyIn ? <span className="sr-only">Money in: </span> : null}
             <MoneyText text={amount} />
           </strong>
         </span>

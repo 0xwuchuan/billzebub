@@ -35,6 +35,9 @@
   flex-direction: column;
   gap: var(--bz-space-4);
   min-height: 0;
+  /* Room for the 2px+2px focus ring inside the scroll clip; nets to zero. */
+  margin-inline: -6px;
+  padding-inline: 6px;
   overflow: hidden auto;
   overscroll-behavior: contain;
   flex: 1 1 auto;
@@ -313,6 +316,8 @@
   overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior: contain;
+  /* Keep focus rings clear of the stage edge when Tab scrolls a stop into view. */
+  scroll-padding-block: var(--bz-space-3);
   padding: 0 calc(var(--bz-space-8) + env(safe-area-inset-right, 0px))
     calc(var(--bz-space-8) + env(safe-area-inset-bottom, 0px)) var(--bz-space-8);
 }
@@ -405,6 +410,16 @@
 
 .drawer-hero {
   min-width: 0;
+}
+
+/* Long counterparties stay readable without pushing the amount off screen;
+   the full name is in the heading's title. */
+.drawer-hero .decision-subject {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
 }
 
 .drawer-head .hero-value {

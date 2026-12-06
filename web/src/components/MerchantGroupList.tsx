@@ -285,16 +285,22 @@ export function MerchantGroupList({
                     <p className="muted merchant-group-meta">
                       {group.members.length} pending
                       {dates === "" ? null : (
-                        <span className="merchant-dates">
-                          {" · "}
-                          {dates}
-                        </span>
+                        <>
+                          {" "}
+                          <span className="merchant-dates">
+                            {"· "}
+                            {dates}
+                          </span>
+                        </>
                       )}
                       {phone && total !== null ? (
-                        <span className="amount merchant-meta-total">
-                          {" · "}
-                          <MoneyText text={total} />
-                        </span>
+                        <>
+                          {" "}
+                          <span className="amount merchant-meta-total">
+                            {"· "}
+                            <MoneyText text={total} />
+                          </span>
+                        </>
                       ) : null}
                     </p>
                   </div>

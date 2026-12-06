@@ -2351,6 +2351,10 @@ button.coverage-chip {
   font-weight: 600;
 }
 
+.tx-summary .amount {
+  font-weight: 500;
+}
+
 .tx-summary-sep {
   color: var(--bz-text-3);
 }
@@ -2493,7 +2497,6 @@ button.coverage-chip {
 .tx-amount {
   min-width: 0;
   max-width: 100%;
-  font-weight: 600;
   text-align: right;
 }
 
@@ -3592,8 +3595,10 @@ button.coverage-chip {
   flex: 1 1 auto;
 }
 
-.merchant-dates {
-  margin-left: 0.35rem;
+/* Wrap only between meta segments, never inside a date range or amount. */
+.merchant-dates,
+.merchant-meta-total {
+  white-space: nowrap;
 }
 
 .merchant-group-total,
@@ -3702,11 +3707,6 @@ button.coverage-chip {
     -webkit-line-clamp: 2;
     line-clamp: 2;
   }
-
-  .merchant-meta-total {
-    margin-left: 0.35rem;
-    white-space: nowrap;
-  }
 }
 
 .toast-undo {
@@ -3780,7 +3780,7 @@ button.coverage-chip {
   position: absolute;
   inset: 0;
   border: 0;
-  background: color-mix(in srgb, #100f0f 72%, transparent);
+  background: color-mix(in srgb, #0a0a0a 72%, transparent);
 }
 
 .cat-picker-option.is-back {
@@ -3906,10 +3906,16 @@ button.coverage-chip {
 }
 
 .cat-admin-name {
+  min-width: 0;
+  max-width: 100%;
   padding: 0;
   border: 0;
   background: transparent;
   cursor: pointer;
+}
+
+.cat-admin-name .cat-chip {
+  max-width: 100%;
 }
 
 .cat-admin-meta {

@@ -122,7 +122,7 @@ export function AppShell({
 
   return (
     <div className="app">
-      <a className="sr-only" href="#stage">
+      <a className="sr-only skip-link" href="#stage">
         Skip to content
       </a>
       <aside className="rail" aria-label="Daily navigation">
