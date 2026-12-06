@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { ComponentProps } from "react";
 import { describe, expect, it, vi } from "vitest";
 
@@ -94,6 +94,50 @@ describe("AccountsPage", () => {
     expect(screen.getAllByText(/from statement/).length).toBeGreaterThan(0);
     fireEvent.click(screen.getAllByRole("button", { name: "Mark paid" })[0]!);
     expect(onMarkPaid).toHaveBeenCalled();
+  });
+
+  it("keeps the drawer open with the server error inline when Save is rejected", async () => {
+    const onSaveAccount = vi.fn(async () => {
+      throw new Error("due_day_of_month must be 1-31");
+    });
+    renderPage({ onSaveAccount });
+    fireEvent.click(
+      screen.getAllByRole("button", { name: /Citi PremierMiles/ })[0]!,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "due_day_of_month must be 1-31",
+    );
+    expect(onSaveAccount).toHaveBeenCalledTimes(1);
+    expect(
+      screen.getByRole("dialog", { name: "Citi PremierMiles" }),
+    ).toBeInTheDocument();
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Save" })).toBeEnabled(),
+    );
+  });
+
+  it("leaves Enter to a focused Mark paid button but still opens the row from the page", () => {
+    const onOpenPayment = vi.fn();
+    renderPage({ tab: "payments", onOpenPayment });
+    const markPaid = screen.getAllByRole("button", { name: "Mark paid" })[0]!;
+    markPaid.focus();
+    const onButton = new KeyboardEvent("keydown", {
+      key: "Enter",
+      bubbles: true,
+      cancelable: true,
+    });
+    markPaid.dispatchEvent(onButton);
+    expect(onButton.defaultPrevented).toBe(false);
+    expect(onOpenPayment).not.toHaveBeenCalled();
+
+    const onPage = new KeyboardEvent("keydown", {
+      key: "Enter",
+      bubbles: true,
+      cancelable: true,
+    });
+    document.body.dispatchEvent(onPage);
+    expect(onOpenPayment).toHaveBeenCalledTimes(1);
   });
 
   it("shows a missing payment toast state", () => {

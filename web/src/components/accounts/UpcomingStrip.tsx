@@ -128,21 +128,30 @@ export function UpcomingStrip({
                 due.status === "due_today" || due.status === "overdue";
               return (
                 <div className="upcoming-phone-row" key={due.id}>
-                  <button type="button" onClick={() => onOpenPayments(due.id)}>
-                    <span className="upcoming-cell-name">
+                  <button
+                    type="button"
+                    className="upcoming-phone-main"
+                    onClick={() => onOpenPayments(due.id)}
+                  >
+                    <span className="upcoming-cell-name" dir="auto">
                       {account?.display_name}
                     </span>
-                    <span className="muted">
-                      {statusLabel(due, today)} · {dayMonthLabel(due.due_date)}
+                    <span className="due-line-status">
+                      <StatusDot status={due.status} />
+                      <span>{statusLabel(due, today)}</span>
+                      <span className="due-line-meta">
+                        {" "}
+                        · {dayMonthLabel(due.due_date)}
+                      </span>
                     </span>
                   </button>
-                  <span>
+                  <span className="payment-amount">
                     <span className="due-amount">{dueAmountLine(due)}</span>
-                    <span className="due-min">
-                      {due.minimum_due === null
-                        ? ""
-                        : `min ${formatDueAmount(due.minimum_due, due.currency)}`}
-                    </span>
+                    {due.minimum_due === null ? null : (
+                      <span className="due-min">
+                        min {formatDueAmount(due.minimum_due, due.currency)}
+                      </span>
+                    )}
                   </span>
                   {urgent ? (
                     <Button
@@ -153,7 +162,9 @@ export function UpcomingStrip({
                     >
                       ✓
                     </Button>
-                  ) : null}
+                  ) : (
+                    <span className="mark-slot" aria-hidden="true" />
+                  )}
                 </div>
               );
             })}

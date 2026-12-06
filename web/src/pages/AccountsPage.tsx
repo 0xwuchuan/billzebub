@@ -465,7 +465,7 @@ export function AccountsPage({
               aria-label="Filter payments"
             >
               <button
-                className="chip chip-quiet"
+                className="chip chip-quiet filter-chip"
                 type="button"
                 aria-pressed={cardFilter === "all"}
                 onClick={() => setCardFilter("all")}
@@ -475,7 +475,7 @@ export function AccountsPage({
               {cards.map((account) => (
                 <button
                   key={account.id}
-                  className="chip chip-quiet"
+                  className="chip chip-quiet filter-chip"
                   type="button"
                   aria-pressed={cardFilter === account.id}
                   onClick={() => setCardFilter(account.id)}
@@ -484,7 +484,7 @@ export function AccountsPage({
                 </button>
               ))}
               <button
-                className="chip chip-quiet"
+                className="chip chip-quiet filter-chip"
                 type="button"
                 aria-pressed={hidePaid}
                 onClick={() => setHidePaid((value) => !value)}
@@ -667,30 +667,53 @@ function PaymentGroup({
               key={due.id}
               className={`payment-row${selectedId === due.id ? " is-selected" : ""}`}
             >
-              <button type="button" onClick={() => onOpen(due.id)}>
-                <strong dir="auto">{account?.display_name ?? "Card"}</strong>
-                <span className="muted">
-                  {" "}
-                  {last4Label(account?.last4) ?? ""}
+              <button
+                type="button"
+                className="payment-main"
+                onClick={() => onOpen(due.id)}
+              >
+                <span className="payment-name">
+                  <strong dir="auto">{account?.display_name ?? "Card"}</strong>
+                  <span className="muted">
+                    {" "}
+                    {last4Label(account?.last4) ?? ""}
+                  </span>
                 </span>
                 <span className="due-line-status">
-                  <StatusDot status={due.status} /> {statusLabel(due, today)} ·{" "}
-                  {dayMonthLabel(due.due_date)}
+                  <StatusDot status={due.status} />
+                  <span>{statusLabel(due, today)}</span>
+                  <span className="due-line-meta">
+                    {" "}
+                    · {dayMonthLabel(due.due_date)}
+                  </span>
                 </span>
-                <span className="muted">
+                <span className="source-label">
+                  <span className="source-sep"> · </span>
                   {sourceLabel(due.source.due_date)}
                 </span>
               </button>
-              <span className="due-amount">{dueAmountLine(due)}</span>
+              <span className="payment-amount">
+                <span className="due-amount">{dueAmountLine(due)}</span>
+                {due.minimum_due === null ? null : (
+                  <span className="due-min">
+                    min {formatDueAmount(due.minimum_due, due.currency)}
+                  </span>
+                )}
+              </span>
               {urgent ? (
                 <Button
                   variant="primary"
                   className="mark-paid is-urgent"
                   onClick={() => onMarkPaid(due.id)}
                 >
-                  Mark paid
+                  <span className="mark-paid-label">Mark paid</span>
+                  <span className="mark-paid-check" aria-hidden="true">
+                    ✓
+                  </span>
                 </Button>
-              ) : null}
+              ) : (
+                <span className="mark-slot" aria-hidden="true" />
+              )}
             </div>
           );
         })}

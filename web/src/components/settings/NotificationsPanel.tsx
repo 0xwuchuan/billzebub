@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import {
   ApiError,
@@ -15,6 +15,11 @@ import {
   type NotifyShot,
 } from "../../dev/cardDueFixture";
 import { dayMonthLabel } from "../../lib/labels";
+import {
+  readCachedDeviceId,
+  resolvePushIdentity,
+  writeCachedDeviceId,
+} from "../../lib/pushIdentity";
 import { Button } from "../ui/Button";
 
 export type NotifyView =
@@ -75,11 +80,12 @@ export function NotificationsPanel({
     if (fixture || forced === "granted") {
       return FIXTURE_DEVICES[0]?.id ?? null;
     }
-    if (typeof sessionStorage === "undefined") {
-      return null;
-    }
-    return sessionStorage.getItem("bz-this-push-device");
+    return readCachedDeviceId();
   });
+  const [devicesLoaded, setDevicesLoaded] = useState(false);
+  const [identity, setIdentity] = useState<"matched" | "missing" | "unknown">(
+    "unknown",
+  );
   const [needsReenable, setNeedsReenable] = useState(false);
   const [removingId, setRemovingId] = useState<string | null>(null);
   const thisDevice = devices.find((item) => item.id === thisDeviceId);
@@ -92,7 +98,10 @@ export function NotificationsPanel({
       const frame = window.setTimeout(() => {
         setLiveView("desktop");
         void getPushSubscriptions()
-          .then(setDevices)
+          .then((listed) => {
+            setDevices(listed);
+            setDevicesLoaded(true);
+          })
           .catch(() => setDevices([]));
       }, 0);
       return () => window.clearTimeout(frame);
@@ -106,7 +115,10 @@ export function NotificationsPanel({
       if (permission === "granted") {
         setLiveView("granted");
         void getPushSubscriptions()
-          .then(setDevices)
+          .then((listed) => {
+            setDevices(listed);
+            setDevicesLoaded(true);
+          })
           .catch(() => setDevices([]));
         return;
       }
@@ -114,6 +126,29 @@ export function NotificationsPanel({
     }, 0);
     return () => window.clearTimeout(frame);
   }, [fixture, forced, narrow]);
+
+  useEffect(() => {
+    if (fixture || forced !== null || view !== "granted" || !devicesLoaded) {
+      return;
+    }
+    let cancelled = false;
+    void resolvePushIdentity(devices).then((result) => {
+      if (cancelled) {
+        return;
+      }
+      setIdentity(result.state);
+      if (result.state === "matched") {
+        setThisDeviceId(result.deviceId);
+        writeCachedDeviceId(result.deviceId);
+      } else if (result.state === "missing") {
+        setThisDeviceId(null);
+        writeCachedDeviceId(null);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [devices, devicesLoaded, fixture, forced, view]);
 
   async function enableNotifications() {
     setWaiting(true);
@@ -152,8 +187,9 @@ export function NotificationsPanel({
         user_agent: navigator.userAgent,
       });
       setThisDeviceId(device.id);
-      sessionStorage.setItem("bz-this-push-device", device.id);
+      writeCachedDeviceId(device.id);
       setNeedsReenable(false);
+      setDevicesLoaded(true);
       setDevices((current) => [
         device,
         ...current.filter((item) => item.id !== device.id),
@@ -235,16 +271,21 @@ export function NotificationsPanel({
     setTesting(false);
   }
 
+  function askRemove(device: PushDevice) {
+    setRemovingId(device.id);
+  }
+
+  function keepDevice() {
+    setRemovingId(null);
+  }
+
   async function removeDevice(device: PushDevice) {
-    if (removingId !== device.id) {
-      setRemovingId(device.id);
-      return;
-    }
     setRemovingId(null);
     const previous = devices;
     setDevices((current) => current.filter((item) => item.id !== device.id));
     if (thisDeviceId === device.id) {
       setThisDeviceId(null);
+      writeCachedDeviceId(null);
     }
     if (fixture || forced !== null) {
       onNotice(`${device.name} removed`);
@@ -252,6 +293,11 @@ export function NotificationsPanel({
     }
     try {
       await deletePushSubscription(device.id);
+      if (device.id === thisDeviceId) {
+        const registration = await navigator.serviceWorker.getRegistration();
+        const subscription = await registration?.pushManager.getSubscription();
+        await subscription?.unsubscribe();
+      }
       onNotice(`${device.name} removed`);
     } catch (error) {
       setDevices(previous);
@@ -291,7 +337,11 @@ export function NotificationsPanel({
               devices={devices}
               thisDeviceId={null}
               removingId={removingId}
-              onRemove={removeDevice}
+              onAsk={askRemove}
+              onKeep={keepDevice}
+              onRemove={(device) => {
+                void removeDevice(device);
+              }}
             />
           </>
         ) : (
@@ -364,6 +414,7 @@ export function NotificationsPanel({
       <div className="accounts-notify">
         <Button
           variant="primary"
+          data-notify-cta
           disabled={waiting}
           onClick={() => {
             void enableNotifications();
@@ -381,24 +432,29 @@ export function NotificationsPanel({
     );
   }
 
+  const notSubscribed = identity === "missing" && !needsReenable;
+  const broken = needsReenable || Boolean(thisDevice?.disabled_at);
   return (
-    <div className="accounts-notify">
+    <div className="accounts-notify" data-notify-fallback tabIndex={-1}>
       <div
-        className={`accounts-notify-banner ${needsReenable || thisDevice?.disabled_at ? "is-warning" : "is-success"}`}
+        className={`accounts-notify-banner ${broken || notSubscribed ? "is-warning" : "is-success"}`}
       >
-        {needsReenable || thisDevice?.disabled_at
-          ? "This device needs re-enabling before reminders will arrive."
-          : "Notifications are on for this iPhone · Reminders arrive at 9:00 AM Singapore time"}
+        {notSubscribed
+          ? "This iPhone isn't subscribed. Turn notifications on to get reminders."
+          : broken
+            ? "This device needs re-enabling before reminders will arrive."
+            : "Notifications are on for this iPhone · Reminders arrive at 9:00 AM Singapore time"}
       </div>
-      {needsReenable || thisDevice?.disabled_at ? (
+      {broken || notSubscribed ? (
         <Button
           variant="primary"
+          data-notify-cta
           disabled={waiting}
           onClick={() => {
             void enableNotifications();
           }}
         >
-          Re-enable
+          {notSubscribed ? "Turn on notifications on this iPhone" : "Re-enable"}
         </Button>
       ) : (
         <Button
@@ -425,47 +481,153 @@ export function NotificationsPanel({
         devices={devices}
         thisDeviceId={thisDeviceId}
         removingId={removingId}
-        onRemove={removeDevice}
+        onAsk={askRemove}
+        onKeep={keepDevice}
+        onRemove={(device) => {
+          void removeDevice(device);
+        }}
       />
     </div>
   );
 }
 
+type PendingFocus =
+  { kind: "row"; id: string } | { kind: "index"; index: number };
+
 function DeviceList({
   devices,
   thisDeviceId,
   removingId,
+  onAsk,
+  onKeep,
   onRemove,
 }: {
   devices: PushDevice[];
   thisDeviceId: string | null;
   removingId: string | null;
+  onAsk: (device: PushDevice) => void;
+  onKeep: () => void;
   onRemove: (device: PushDevice) => void;
 }) {
+  const listRef = useRef<HTMLUListElement>(null);
+  const keepRef = useRef<HTMLButtonElement>(null);
+  const pendingFocus = useRef<PendingFocus | null>(null);
+
+  function keep(id: string) {
+    pendingFocus.current = { kind: "row", id };
+    onKeep();
+  }
+
+  function remove(device: PushDevice, index: number) {
+    pendingFocus.current = { kind: "index", index };
+    onRemove(device);
+  }
+
+  useEffect(() => {
+    if (removingId !== null) {
+      keepRef.current?.focus();
+      return;
+    }
+    const target = pendingFocus.current;
+    if (target === null) {
+      return;
+    }
+    pendingFocus.current = null;
+    const buttons = Array.from(
+      listRef.current?.querySelectorAll<HTMLButtonElement>(
+        "[data-remove-for]",
+      ) ?? [],
+    );
+    const next =
+      target.kind === "row"
+        ? buttons.find((item) => item.dataset.removeFor === target.id)
+        : buttons[Math.min(target.index, buttons.length - 1)];
+    if (next !== undefined) {
+      next.focus();
+      return;
+    }
+    document
+      .querySelector<HTMLElement>("[data-notify-cta], [data-notify-fallback]")
+      ?.focus();
+  }, [devices, removingId]);
+
+  useEffect(() => {
+    if (removingId === null) {
+      return;
+    }
+    function onPointerDown(event: PointerEvent) {
+      const row = listRef.current?.querySelector(".device-confirm");
+      if (
+        row !== null &&
+        row !== undefined &&
+        !row.contains(event.target as Node)
+      ) {
+        pendingFocus.current = { kind: "row", id: removingId as string };
+        onKeep();
+      }
+    }
+    document.addEventListener("pointerdown", onPointerDown);
+    return () => document.removeEventListener("pointerdown", onPointerDown);
+  }, [onKeep, removingId]);
+
   return (
     <div>
       <h3>Devices</h3>
-      <ul className="device-list">
-        {devices.map((device) => (
-          <li key={device.id}>
-            <div>
-              <strong>
-                {device.name}
-                {device.id === thisDeviceId ? " · This device" : ""}
-              </strong>
-              <p className="muted">
-                Added {dayMonthLabel(device.created_at.slice(0, 10))}
-                {device.last_success_at !== null
-                  ? ` · Last push ${dayMonthLabel(device.last_success_at.slice(0, 10))}`
-                  : ""}
-                {device.disabled_at ? " · This device needs re-enabling" : ""}
-              </p>
-            </div>
-            <Button variant="ghost" onClick={() => onRemove(device)}>
-              {removingId === device.id ? "Confirm remove" : "Remove"}
-            </Button>
-          </li>
-        ))}
+      <ul className="device-list" ref={listRef}>
+        {devices.map((device, index) =>
+          removingId === device.id ? (
+            <li
+              key={device.id}
+              className="device-confirm"
+              role="group"
+              aria-label={`Remove ${device.name}`}
+              onKeyDown={(event) => {
+                if (event.key === "Escape") {
+                  event.stopPropagation();
+                  event.preventDefault();
+                  keep(device.id);
+                }
+              }}
+            >
+              <p>Remove this iPhone? It will stop getting reminders.</p>
+              <div className="device-confirm-actions">
+                <Button
+                  variant="ghost"
+                  ref={keepRef}
+                  onClick={() => keep(device.id)}
+                >
+                  Keep
+                </Button>
+                <Button variant="danger" onClick={() => remove(device, index)}>
+                  Remove
+                </Button>
+              </div>
+            </li>
+          ) : (
+            <li key={device.id}>
+              <div>
+                <strong>
+                  {device.id === thisDeviceId ? "This iPhone" : device.name}
+                </strong>
+                <p className="muted">
+                  Added {dayMonthLabel(device.created_at.slice(0, 10))}
+                  {device.last_success_at !== null
+                    ? ` · Last push ${dayMonthLabel(device.last_success_at.slice(0, 10))}`
+                    : ""}
+                  {device.disabled_at ? " · This device needs re-enabling" : ""}
+                </p>
+              </div>
+              <Button
+                variant="ghost"
+                data-remove-for={device.id}
+                aria-label={`Remove ${device.id === thisDeviceId ? "This iPhone" : device.name}, added ${dayMonthLabel(device.created_at.slice(0, 10))}`}
+                onClick={() => onAsk(device)}
+              >
+                Remove
+              </Button>
+            </li>
+          ),
+        )}
       </ul>
     </div>
   );

@@ -1,6 +1,11 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
-import type { CardPaymentConfig, Review, Transaction } from "./api";
+import type {
+  CardPaymentConfig,
+  FinancialAccount,
+  Review,
+  Transaction,
+} from "./api";
 import { DueUndoToast } from "./components/accounts/DueUndoToast";
 import { AppShell } from "./components/AppShell";
 import { TransactionDrawer } from "./components/TransactionDrawer";
@@ -40,6 +45,10 @@ import { TransactionsPage } from "./pages/TransactionsPage";
 
 export function App() {
   const workspace = useWorkspace();
+  const createdPending = useRef<{
+    key: string;
+    account: FinancialAccount;
+  } | null>(null);
   const fixtureMode = useFixtureMode();
   const merchant = useMerchantReview({
     reviews: workspace.workspace.reviews,
@@ -720,7 +729,7 @@ export function App() {
               if (fixtureOnAccounts) {
                 return;
               }
-              await workspace.updateAccount(account.id, {
+              const saved = await workspace.updateAccount(account.id, {
                 display_name: draft.display_name,
                 active: draft.active,
                 card_payment,
@@ -728,6 +737,9 @@ export function App() {
                   ? { statement_account_identifier: digits }
                   : {}),
               });
+              if (!saved.ok) {
+                throw new Error(saved.error);
+              }
               await payments.reload();
             }}
             onCreateFromDraft={async (draft) => {
@@ -735,7 +747,12 @@ export function App() {
                 draft,
                 workspace.workspace.adapters,
               );
-              const created = await workspace.addAccount(input);
+              const retryKey = JSON.stringify(input);
+              const pending = createdPending.current;
+              const created =
+                pending !== null && pending.key === retryKey
+                  ? pending.account
+                  : await workspace.addAccount(input);
               if (created === null) {
                 throw new Error(
                   "Example data stays in the browser. Nothing was written.",
@@ -753,7 +770,8 @@ export function App() {
                 draft.due_days_after_close === ""
                   ? null
                   : Number(draft.due_days_after_close);
-              await workspace.updateAccount(created.id, {
+              createdPending.current = { key: retryKey, account: created };
+              const configured = await workspace.updateAccount(created.id, {
                 active: draft.active,
                 card_payment: {
                   network: draft.network === "" ? null : draft.network,
@@ -778,6 +796,12 @@ export function App() {
                   reminder_lead_days: draft.reminder_lead_days,
                 },
               });
+              if (!configured.ok) {
+                throw new Error(
+                  `Card added, but its due settings didn't save: ${configured.error}`,
+                );
+              }
+              createdPending.current = null;
               await payments.reload();
             }}
           />

@@ -55,17 +55,17 @@ export function AccountsOverlay({
               <p className="muted">{subtitle}</p>
             ) : null}
           </div>
+          <button
+            className="icon-btn accounts-config-close"
+            type="button"
+            onClick={onClose}
+          >
+            <CloseIcon />
+            <span className="sr-only">Close</span>
+          </button>
         </div>
         {children}
         {footer}
-        <button
-          className="icon-btn accounts-config-close"
-          type="button"
-          onClick={onClose}
-        >
-          <CloseIcon />
-          <span className="sr-only">Close</span>
-        </button>
       </div>
     </>
   );

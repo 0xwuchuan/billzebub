@@ -127,6 +127,7 @@ export type PushDevice = {
   last_success_at: string | null;
   disabled_at?: string | null;
   user_agent: string | null;
+  endpoint_hash?: string | null;
 };
 
 export type VapidPublicKey = {

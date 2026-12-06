@@ -61,3 +61,27 @@ describe("bare page keys", () => {
     expect(isBarePageKey(key("n"), "n")).toBe(true);
   });
 });
+
+describe("Enter and Space on interactive targets", () => {
+  it("leaves Enter and Space to buttons, links and role=button", () => {
+    const button = document.createElement("button");
+    const link = document.createElement("a");
+    link.href = "#/x";
+    const role = document.createElement("div");
+    role.setAttribute("role", "button");
+    const inner = document.createElement("span");
+    button.append(inner);
+    for (const target of [button, inner, link, role]) {
+      expect(isBarePageKey(key("Enter", { target }), "Enter")).toBe(false);
+      expect(isBarePageKey(key(" ", { target }), " ")).toBe(false);
+    }
+  });
+
+  it("still takes Enter from the page and letter keys on a button", () => {
+    const button = document.createElement("button");
+    expect(
+      isBarePageKey(key("Enter", { target: document.body }), "Enter"),
+    ).toBe(true);
+    expect(isBarePageKey(key("j", { target: button }), "j")).toBe(true);
+  });
+});

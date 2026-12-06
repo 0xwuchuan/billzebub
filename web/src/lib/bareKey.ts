@@ -10,6 +10,13 @@ export function focusIsInInput(target: EventTarget | null): boolean {
   return EDITABLE.has(target.tagName);
 }
 
+const INTERACTIVE = 'button, a[href], summary, [role="button"], [role="link"]';
+
+/** Focus is on something that handles Enter/Space itself (button, link, ...). */
+export function targetIsInteractive(target: EventTarget | null): boolean {
+  return target instanceof Element && target.closest(INTERACTIVE) !== null;
+}
+
 export function hasKeyModifier(event: KeyboardEvent): boolean {
   return event.ctrlKey || event.metaKey || event.altKey;
 }
@@ -34,5 +41,11 @@ export function isBareKey(event: KeyboardEvent, key: string): boolean {
 
 /** Page-scoped shortcut: also ignored while a dialog is open. */
 export function isBarePageKey(event: KeyboardEvent, key: string): boolean {
+  if (
+    (event.key === "Enter" || event.key === " ") &&
+    targetIsInteractive(event.target)
+  ) {
+    return false;
+  }
   return isBareKey(event, key) && !dialogIsOpen();
 }

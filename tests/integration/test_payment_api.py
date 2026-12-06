@@ -1,3 +1,4 @@
+import hashlib
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from uuid import UUID
@@ -155,6 +156,11 @@ def test_subscribe_unsubscribe_and_vapid_endpoints(database: Database, tmp_path:
     assert wire["name"] == "iPhone"
     assert wire["disabled_at"] is None
     assert set(wire) >= {"id", "name", "created_at", "last_success_at", "disabled_at", "user_agent"}
+    # Hash only: the push endpoint URL itself never goes back on the wire.
+    assert (
+        wire["endpoint_hash"] == hashlib.sha256(b"https://push.example.test/synthetic").hexdigest()
+    )
+    assert "push.example.test" not in response.text
     created_at = datetime.fromisoformat(wire["created_at"])
     assert created_at.tzinfo is not None
     offset = created_at.utcoffset()

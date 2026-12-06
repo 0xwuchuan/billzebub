@@ -40,6 +40,9 @@ import { useFixtureMode, type FixtureMode } from "../dev/fixtureMode";
 import { defaultCardPayment } from "../lib/cardDue";
 import { messageFor } from "../lib/labels";
 
+export type UpdateAccountResult =
+  { ok: true; account: FinancialAccount } | { ok: false; error: string };
+
 export type WorkspaceSnapshot = {
   identity: OwnerIdentity | null;
   transactions: TransactionPage;
@@ -330,7 +333,7 @@ export function useWorkspace() {
       statement_account_identifier?: string;
       card_payment?: Partial<import("../api").CardPaymentConfig> | null;
     },
-  ): Promise<FinancialAccount | null> {
+  ): Promise<UpdateAccountResult> {
     if (import.meta.env.DEV && fixtureMode !== null) {
       let updated: FinancialAccount | null = null;
       setWorkspace((current) => ({
@@ -358,7 +361,9 @@ export function useWorkspace() {
           return next;
         }),
       }));
-      return updated;
+      return updated === null
+        ? { ok: false, error: "That card is no longer here." }
+        : { ok: true, account: updated };
     }
     setSaving(accountId);
     setError(null);
@@ -370,10 +375,11 @@ export function useWorkspace() {
           item.id === account.id ? account : item,
         ),
       }));
-      return account;
+      return { ok: true, account };
     } catch (requestError) {
-      setError(messageFor(requestError));
-      return null;
+      const message = messageFor(requestError);
+      setError(message);
+      return { ok: false, error: message };
     } finally {
       setSaving(null);
     }

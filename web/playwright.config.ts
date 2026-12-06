@@ -22,6 +22,7 @@ export default defineConfig({
   projects: [
     {
       name: "phone-390",
+      testMatch: /(sheets-inert|phone-.*)\.spec\.ts/,
       use: {
         browserName: "chromium",
         viewport: { width: 390, height: 844 },
@@ -29,6 +30,14 @@ export default defineConfig({
         isMobile: true,
         deviceScaleFactor: 2,
         userAgent: devices["iPhone 12"].userAgent,
+      },
+    },
+    {
+      name: "desktop-1440",
+      testMatch: /desktop-.*\.spec\.ts/,
+      use: {
+        browserName: "chromium",
+        viewport: { width: 1440, height: 900 },
       },
     },
   ],

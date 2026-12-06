@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
@@ -75,6 +76,7 @@ class SubscriptionWire(BaseModel):
     last_success_at: datetime | None
     disabled_at: datetime | None = None
     user_agent: str | None = None
+    endpoint_hash: str | None = None
 
     @field_serializer("created_at", "last_success_at", "disabled_at")
     def serialize_subscription_times(self, value: datetime | None) -> str | None:
@@ -144,6 +146,7 @@ def _subscription_wire(row: PushSubscription) -> SubscriptionWire:
         last_success_at=row.last_success_at,
         disabled_at=row.disabled_at,
         user_agent=row.user_agent,
+        endpoint_hash=hashlib.sha256(row.endpoint.encode()).hexdigest(),
     )
 
 

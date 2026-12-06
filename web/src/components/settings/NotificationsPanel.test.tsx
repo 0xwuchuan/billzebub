@@ -64,17 +64,51 @@ describe("NotificationsPanel", () => {
     expect(screen.getByText(/Desktop can't subscribe/)).toBeInTheDocument();
   });
 
-  it("shows a gone device as needing re-enabling and confirms remove without Undo", () => {
+  it("confirms remove in place: Keep is focused, Esc keeps, no Undo", () => {
     const onNotice = vi.fn();
     render(
       <NotificationsPanel fixture shot="granted" narrow onNotice={onNotice} />,
     );
-    fireEvent.click(screen.getAllByRole("button", { name: "Remove" })[0]!);
+    const removeButtons = screen.getAllByRole("button", { name: /^Remove / });
+    const first = removeButtons[0]!;
+    fireEvent.click(first);
+    expect(
+      screen.getByText("Remove this iPhone? It will stop getting reminders."),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Keep" })).toHaveFocus();
     expect(onNotice).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("button", { name: "Confirm remove" }));
-    expect(onNotice).toHaveBeenCalled();
+
+    fireEvent.keyDown(screen.getByRole("button", { name: "Keep" }), {
+      key: "Escape",
+    });
+    expect(
+      screen.queryByText("Remove this iPhone? It will stop getting reminders."),
+    ).not.toBeInTheDocument();
+    expect(onNotice).not.toHaveBeenCalled();
+    expect(
+      screen
+        .getAllByRole("button", { name: /^Remove / })[0]!
+        .getAttribute("data-remove-for"),
+    ).toBe(first.getAttribute("data-remove-for"));
+    expect(
+      screen.getAllByRole("button", { name: /^Remove / })[0],
+    ).toHaveFocus();
+
+    fireEvent.click(screen.getAllByRole("button", { name: /^Remove / })[0]!);
+    fireEvent.click(screen.getByRole("button", { name: "Remove" }));
     expect(onNotice.mock.calls[0]?.[0]).toMatch(/removed/);
     expect(onNotice.mock.calls[0]?.[1]).toBeUndefined();
+    // Focus moves to the next row's Remove, not BODY.
+    expect(document.activeElement?.getAttribute("data-remove-for")).not.toBe(
+      null,
+    );
+  });
+
+  it("labels the row whose id matches this iPhone", () => {
+    render(
+      <NotificationsPanel fixture shot="granted" narrow onNotice={vi.fn()} />,
+    );
+    expect(screen.getByText("This iPhone")).toBeInTheDocument();
   });
 
   it("labels a disabled subscription as needing re-enabling", () => {

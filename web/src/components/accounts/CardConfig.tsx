@@ -355,6 +355,7 @@ export function CardConfig({
         Issuer
         {mode === "add" && adapters.length > 0 ? (
           <select
+            className="select"
             value={draft.adapter_key}
             onChange={(event) => {
               const adapter = adapters.find(
@@ -686,16 +687,16 @@ export function CardConfig({
           )}
         </details>
       ) : null}
-      {serverError !== null ? (
-        <p className="field-error" role="alert">
-          {serverError}
-        </p>
-      ) : null}
     </form>
   );
 
   const footer = (
     <div className={narrow ? "accounts-save-dock" : "accounts-config-footer"}>
+      {serverError !== null ? (
+        <p className="field-error accounts-config-error" role="alert">
+          {serverError}
+        </p>
+      ) : null}
       {discarding ? (
         <div className="discard-bar">
           <span>Discard changes?</span>

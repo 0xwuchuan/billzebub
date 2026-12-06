@@ -6,7 +6,7 @@ const root = new URL("../..", import.meta.url).pathname;
 const mockDir = "/workspace/billzebub-redesign/card-due-reminders";
 const dests = [
   join(root, "docs/card-due-reminders"),
-  "/workspace/billzebub-redesign/card-due-reminders/forge-pr-r2",
+  "/workspace/billzebub-redesign/card-due-reminders/forge-pr-r3",
 ];
 const origin = process.env.SHOT_ORIGIN ?? "http://127.0.0.1:4179";
 
@@ -205,6 +205,50 @@ for (const viewport of widths) {
   await page.getByRole("dialog").waitFor({ timeout: 5000 });
   await page.waitForTimeout(200);
   const file = `accounts-card-config-${viewport.suffix}.png`;
+  const first = join(dests[0], file);
+  await page.screenshot({ path: first, fullPage: false });
+  await writeAll(first, dests);
+  console.log("wrote", file);
+  await context.close();
+}
+
+for (const viewport of widths) {
+  const context = await browser.newContext({
+    viewport: { width: viewport.width, height: viewport.height },
+    hasTouch: Boolean(viewport.hasTouch),
+  });
+  const page = await context.newPage();
+  await page.goto(`${origin}/?data=worst#/accounts`, {
+    waitUntil: "networkidle",
+  });
+  await hideChrome(page);
+  await page.getByRole("button", { name: /^\+ Add card/ }).click();
+  await page.getByRole("dialog").waitFor({ timeout: 5000 });
+  await page.waitForTimeout(200);
+  const file = `accounts-add-card-${viewport.suffix}.png`;
+  const first = join(dests[0], file);
+  await page.screenshot({ path: first, fullPage: false });
+  await writeAll(first, dests);
+  console.log("wrote", file);
+  await context.close();
+}
+
+{
+  const context = await browser.newContext({
+    viewport: { width: 390, height: 844 },
+    hasTouch: true,
+  });
+  const page = await context.newPage();
+  await page.goto(
+    `${origin}/?data=worst&notify=granted#/settings/notifications`,
+    {
+      waitUntil: "networkidle",
+    },
+  );
+  await hideChrome(page);
+  await page.locator("[data-remove-for]").nth(1).click();
+  await page.waitForTimeout(200);
+  const file = "notifications-remove-confirm-390.png";
   const first = join(dests[0], file);
   await page.screenshot({ path: first, fullPage: false });
   await writeAll(first, dests);
