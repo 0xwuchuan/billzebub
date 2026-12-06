@@ -6,9 +6,11 @@ import re
 import stat
 from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, overload
 from uuid import UUID
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -16,7 +18,9 @@ from sqlalchemy.orm import object_session
 from uuid6 import uuid7
 
 from billzebub.card_payments import CardPaymentWire
-from billzebub.persistence.models import CardPaymentConfig, FinancialAccount, FinancialAccountKind
+from billzebub.payment_api import card_payment_for
+from billzebub.persistence.models import FinancialAccount, FinancialAccountKind
+from billzebub.reconciliation_review import card_last4
 
 if TYPE_CHECKING:
     from billzebub.persistence.database import Database
@@ -345,7 +349,7 @@ class FinancialAccountBootstrap:
 
     def _record(self, account: FinancialAccount) -> FinancialAccountRecord:
         session = object_session(account)
-        config = session.get(CardPaymentConfig, account.id) if session is not None else None
+        today = datetime.now(ZoneInfo("Asia/Singapore")).date()
         return FinancialAccountRecord(
             id=account.id,
             slug=account.slug,
@@ -357,6 +361,8 @@ class FinancialAccountBootstrap:
             active=account.active,
             password_configured=self._secret_is_configured(account.statement_password_secret),
             inbox_ready=self._inbox_is_ready(account.slug, account.kind),
-            last4=account.statement_account_identifier,
-            card_payment=CardPaymentWire.model_validate(config) if config is not None else None,
+            last4=card_last4(account.statement_account_identifier),
+            card_payment=card_payment_for(session, account.id, today)
+            if session is not None
+            else None,
         )

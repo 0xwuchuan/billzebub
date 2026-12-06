@@ -111,6 +111,7 @@ class StatementCandidate:
     payment_due_date: date | None = None
     minimum_due: Decimal | None = None
     amount_past_due: Decimal | None = None
+    amount_to_pay: Decimal | None = None
 
 
 class StatementAdapter(Protocol):
@@ -581,7 +582,7 @@ class StatementExtraction:
             session.flush()
             from billzebub.card_payments import accept_payment_due
 
-            accept_payment_due(session, account, extraction)
+            accept_payment_due(session, account, extraction, amount_to_pay=candidate.amount_to_pay)
             for row, amount, original_amount in zip(
                 candidate.rows,
                 validated.posted_amounts,

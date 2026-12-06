@@ -79,8 +79,10 @@ def test_reminder_job_runs_twice_sends_once(database: Database, due_id: UUID) ->
     _run(database, sender)
     _run(database, sender)
     assert len(sender.payloads) == 1
-    assert sender.payloads[0]["body"] == "Synthetic Card due in 5 days: S$1,234.56 (min S$50.00)"
-    assert sender.payloads[0]["url"] == f"/?payment_due={due_id}"
+    assert sender.payloads[0]["title"] == "Synthetic Card due in 5 days"
+    assert sender.payloads[0]["body"] == "SGD 1,234.56 (min SGD 50.00) · due Fri 11 Dec"
+    assert sender.payloads[0]["url"] == f"/#/accounts/payments/{due_id}"
+    assert sender.payloads[0]["tag"] == f"due-{due_id}"
     with database.read() as session:
         log = session.scalars(select(PushSendLog)).one()
         assert log.sent_count == 1

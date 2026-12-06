@@ -1,26 +1,40 @@
-"""Owner-only card configuration and push subscription routes."""
+"""Owner-only card configuration, payment-due, and push subscription routes."""
 
 from __future__ import annotations
 
-from datetime import date, datetime
+from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
 from typing import Any
 from uuid import UUID
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, HTTPException, Response
 from pydantic import BaseModel, ConfigDict, Field, HttpUrl
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.orm import Session
 from uuid6 import uuid7
 
-from billzebub.card_payments import CardPaymentWire, materialize_cycles
+from billzebub.card_payments import (
+    CardPaymentWire,
+    due_date_for_cycle,
+    due_source,
+    materialize_cycles,
+    next_due_wires,
+    payment_status,
+)
 from billzebub.config import Settings
+from billzebub.payment_reminders import send_test_notification
 from billzebub.persistence.database import Database
 from billzebub.persistence.models import (
     CardPaymentConfig,
+    Extraction,
     FinancialAccount,
     FinancialAccountKind,
+    PaymentDue,
     PushSubscription,
 )
+from billzebub.web_push import PushSender, WebPushSender
 
 
 class AccountPatch(BaseModel):
@@ -43,12 +57,103 @@ class SubscriptionPayload(BaseModel):
 
 
 class SubscriptionWire(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
     id: UUID
+    name: str
     created_at: datetime
-    user_agent: str | None
     last_success_at: datetime | None
-    disabled_at: datetime | None
+    user_agent: str | None = None
+
+
+class FieldSourceWire(BaseModel):
+    due_date: str
+    statement_balance: str
+    minimum_due: str
+
+
+class PaymentDueWire(BaseModel):
+    id: UUID
+    financial_account_id: UUID
+    due_date: date
+    statement_balance: Decimal | None
+    minimum_due: Decimal | None
+    currency: str
+    paid_at: datetime | None
+    paid_amount: Decimal | None
+    status: str
+    source: FieldSourceWire
+
+
+class PaymentDuePatch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    due_date: date | None = None
+    statement_balance: Decimal | None = None
+    minimum_due: Decimal | None = None
+
+
+class MarkPaidPayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    paid_amount: Decimal | None = None
+
+
+def device_name(user_agent: str | None) -> str:
+    if not user_agent:
+        return "This device"
+    tokens = (
+        ("iPhone", "iPhone"),
+        ("iPad", "iPad"),
+        ("Android", "Android"),
+        ("Mac OS", "Mac"),
+        ("Macintosh", "Mac"),
+        ("Windows", "Windows"),
+        ("CriOS", "iPhone"),
+    )
+    for token, label in tokens:
+        if token in user_agent:
+            return label
+    return "This device"
+
+
+def _subscription_wire(row: PushSubscription) -> SubscriptionWire:
+    return SubscriptionWire(
+        id=row.id,
+        name=device_name(row.user_agent),
+        created_at=row.created_at,
+        last_success_at=row.last_success_at,
+        user_agent=row.user_agent,
+    )
+
+
+def _today() -> date:
+    return datetime.now(ZoneInfo("Asia/Singapore")).date()
+
+
+def _payment_wire(session: Session, due: PaymentDue, today: date) -> PaymentDueWire:
+    extraction = session.get(Extraction, due.extraction_id) if due.extraction_id else None
+    return PaymentDueWire(
+        id=due.id,
+        financial_account_id=due.financial_account_id,
+        due_date=due.due_date,
+        statement_balance=due.statement_balance,
+        minimum_due=due.minimum_due,
+        currency=due.currency,
+        paid_at=due.paid_at,
+        paid_amount=due.paid_amount,
+        status=payment_status(due, today),
+        source=FieldSourceWire(
+            due_date=due_source(due, extraction, "due_date"),
+            statement_balance=due_source(due, extraction, "statement_balance"),
+            minimum_due=due_source(due, extraction, "minimum_due"),
+        ),
+    )
+
+
+def _window(today: date) -> tuple[date, date]:
+    start_month = today.month - 3
+    start_year = today.year
+    while start_month <= 0:
+        start_month += 12
+        start_year -= 1
+    return date(start_year, start_month, 1), today + timedelta(days=120)
 
 
 def patch_account(database: Database, account_id: UUID, payload: AccountPatch, today: date) -> None:
@@ -70,23 +175,75 @@ def patch_account(database: Database, account_id: UUID, payload: AccountPatch, t
                 raise HTTPException(422, "card payment configuration requires a credit card")
             config = session.get(CardPaymentConfig, account.id)
             current = CardPaymentWire.model_validate(config) if config else CardPaymentWire()
-            rule = CardPaymentWire.model_validate(
-                current.model_dump() | payload.card_payment.model_dump(exclude_unset=True)
+            incoming = payload.card_payment
+            merged = current.persisted() | incoming.model_dump(
+                exclude_unset=True, exclude={"next_due"}
             )
+            if (
+                merged.get("due_rule_kind")
+                and "reminders_enabled" not in incoming.model_fields_set
+                and (config is None or current.due_rule_kind is None)
+            ):
+                merged["reminders_enabled"] = True
             try:
+                rule = CardPaymentWire.model_validate(merged)
                 rule.validate_rule()
             except ValueError as error:
                 raise HTTPException(422, "inconsistent payment due rule") from error
             if config is None:
                 config = CardPaymentConfig(financial_account_id=account.id)
                 session.add(config)
-            for name, value in rule.model_dump().items():
+            for name, value in rule.persisted().items():
                 setattr(config, name, value)
             materialize_cycles(session, account, rule, today)
 
 
-def push_router(database: Database, settings: Settings, owner: Any, mutation: Any) -> APIRouter:
+def card_payment_for(session: Session, account_id: UUID, today: date) -> CardPaymentWire | None:
+    config = session.get(CardPaymentConfig, account_id)
+    if config is None:
+        return None
+    rule = CardPaymentWire.model_validate(config)
+    rule.next_due = next_due_wires(session, account_id, rule, today)
+    return rule
+
+
+def _get_due(session: Session, payment_due_id: UUID) -> PaymentDue:
+    due = session.get(PaymentDue, payment_due_id)
+    if due is None:
+        raise HTTPException(404, "payment due was not found")
+    return due
+
+
+def reset_payment_due(session: Session, due: PaymentDue) -> None:
+    due.due_date_manual = False
+    due.amount_manual = False
+    if due.extraction_id is not None:
+        extraction = session.get(Extraction, due.extraction_id)
+        if extraction is not None:
+            if extraction.payment_due_date is not None:
+                due.due_date = extraction.payment_due_date
+            due.statement_balance = extraction.closing_balance
+            due.minimum_due = extraction.minimum_due
+            return
+    config = session.get(CardPaymentConfig, due.financial_account_id)
+    if config is not None:
+        rule = CardPaymentWire.model_validate(config)
+        if rule.due_rule_kind is not None:
+            due.due_date = due_date_for_cycle(rule, due.cycle_key)
+    due.statement_balance = None
+    due.minimum_due = None
+
+
+def push_router(
+    database: Database,
+    settings: Settings,
+    owner: Any,
+    mutation: Any,
+    *,
+    sender: PushSender | None = None,
+) -> APIRouter:
     router = APIRouter()
+    transport = sender or WebPushSender(settings)
 
     @router.get("/api/v1/push/vapid-public-key")
     def vapid_public_key(_identity: Any = owner) -> dict[str, object]:
@@ -116,19 +273,17 @@ def push_router(database: Database, settings: Settings, owner: Any, mutation: An
                     },
                 ).returning(PushSubscription)
             ).one()
-            return SubscriptionWire.model_validate(subscription)
+            return _subscription_wire(subscription)
 
     @router.get("/api/v1/push-subscriptions", response_model=list[SubscriptionWire])
     def subscriptions(_identity: Any = owner) -> list[SubscriptionWire]:
         with database.read() as session:
-            return [
-                SubscriptionWire.model_validate(row)
-                for row in session.scalars(
-                    select(PushSubscription).order_by(
-                        PushSubscription.created_at, PushSubscription.id
-                    )
-                )
-            ]
+            rows = session.scalars(
+                select(PushSubscription)
+                .where(PushSubscription.disabled_at.is_(None))
+                .order_by(PushSubscription.created_at, PushSubscription.id)
+            )
+            return [_subscription_wire(row) for row in rows]
 
     @router.delete("/api/v1/push-subscriptions/{subscription_id}", status_code=204)
     def unsubscribe(subscription_id: UUID, _identity: Any = mutation) -> Response:
@@ -138,5 +293,92 @@ def push_router(database: Database, settings: Settings, owner: Any, mutation: An
                 raise HTTPException(404, "subscription was not found")
             session.delete(subscription)
         return Response(status_code=204)
+
+    @router.post("/api/v1/push-subscriptions/{subscription_id}/test")
+    def post_test_notification(subscription_id: UUID, _identity: Any = mutation) -> dict[str, bool]:
+        with database.transaction() as session:
+            result = send_test_notification(session, transport, subscription_id)
+        errors: dict[str, tuple[int, str]] = {
+            "missing": (404, "subscription_not_found"),
+            "disabled": (409, "subscription_disabled"),
+            "unconfigured": (503, "push_not_configured"),
+            "failed": (502, "push_delivery_failed"),
+        }
+        if result != "sent":
+            status, detail = errors[result]
+            raise HTTPException(status, detail)
+        return {"sent": True}
+
+    @router.get("/api/v1/payment-dues", response_model=list[PaymentDueWire])
+    def list_payment_dues(
+        _identity: Any = owner,
+        account_id: UUID | None = None,
+    ) -> list[PaymentDueWire]:
+        day = _today()
+        start, end = _window(day)
+        with database.read() as session:
+            query = (
+                select(PaymentDue)
+                .where(PaymentDue.due_date >= start, PaymentDue.due_date <= end)
+                .order_by(PaymentDue.due_date, PaymentDue.id)
+            )
+            if account_id is not None:
+                query = query.where(PaymentDue.financial_account_id == account_id)
+            return [_payment_wire(session, row, day) for row in session.scalars(query)]
+
+    @router.get("/api/v1/payment-dues/{payment_due_id}", response_model=PaymentDueWire)
+    def get_payment_due(payment_due_id: UUID, _identity: Any = owner) -> PaymentDueWire:
+        with database.read() as session:
+            return _payment_wire(session, _get_due(session, payment_due_id), _today())
+
+    @router.patch("/api/v1/payment-dues/{payment_due_id}", response_model=PaymentDueWire)
+    def patch_payment_due(
+        payment_due_id: UUID, payload: PaymentDuePatch, _identity: Any = mutation
+    ) -> PaymentDueWire:
+        if not payload.model_fields_set:
+            raise HTTPException(422, "payment due patch is empty")
+        with database.transaction() as session:
+            due = _get_due(session, payment_due_id)
+            if "due_date" in payload.model_fields_set:
+                if payload.due_date is None:
+                    raise HTTPException(422, "due_date is required")
+                due.due_date = payload.due_date
+                due.due_date_manual = True
+            if "statement_balance" in payload.model_fields_set:
+                due.statement_balance = payload.statement_balance
+                due.amount_manual = True
+            if "minimum_due" in payload.model_fields_set:
+                due.minimum_due = payload.minimum_due
+                due.amount_manual = True
+            return _payment_wire(session, due, _today())
+
+    @router.post("/api/v1/payment-dues/{payment_due_id}/reset", response_model=PaymentDueWire)
+    def reset_due(payment_due_id: UUID, _identity: Any = mutation) -> PaymentDueWire:
+        with database.transaction() as session:
+            due = _get_due(session, payment_due_id)
+            reset_payment_due(session, due)
+            return _payment_wire(session, due, _today())
+
+    @router.post("/api/v1/payment-dues/{payment_due_id}/paid", response_model=PaymentDueWire)
+    def mark_paid(
+        payment_due_id: UUID,
+        payload: MarkPaidPayload | None = None,
+        _identity: Any = mutation,
+    ) -> PaymentDueWire:
+        with database.transaction() as session:
+            due = _get_due(session, payment_due_id)
+            if due.paid_at is None:
+                due.paid_at = datetime.now(UTC)
+                amount = payload.paid_amount if payload is not None else None
+                due.paid_amount = due.statement_balance if amount is None else amount
+            return _payment_wire(session, due, _today())
+
+    @router.post("/api/v1/payment-dues/{payment_due_id}/undo-paid", response_model=PaymentDueWire)
+    def undo_paid(payment_due_id: UUID, _identity: Any = mutation) -> PaymentDueWire:
+        with database.transaction() as session:
+            due = _get_due(session, payment_due_id)
+            due.paid_at = None
+            due.paid_amount = None
+            return _payment_wire(session, due, _today())
 
     return router

@@ -1305,6 +1305,8 @@ class CardPaymentConfig(Base):
     due_day_of_month: Mapped[int | None] = mapped_column(Integer)
     due_days_after_close: Mapped[int | None] = mapped_column(Integer)
     reminders_enabled: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))
+    remind_on_due_day: Mapped[bool] = mapped_column(Boolean, server_default=text("true"))
+    remind_when_overdue: Mapped[bool] = mapped_column(Boolean, server_default=text("true"))
     reminder_lead_days: Mapped[list[int]] = mapped_column(
         ARRAY(Integer), server_default=text("'{5,1}'")
     )

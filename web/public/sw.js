@@ -6,6 +6,7 @@ self.addEventListener("push", (event) => {
     self.registration.showNotification(title || "Billzebub", {
       body,
       tag,
+      renotify: true,
       data: { url: url || "/" },
     }),
   );

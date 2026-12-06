@@ -35,6 +35,7 @@ class MonopolyStatementMetadata:
     payment_due_date: date | None = None
     minimum_due: Decimal | None = None
     amount_past_due: Decimal | None = None
+    amount_to_pay: Decimal | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -253,6 +254,7 @@ class MonopolyStatementAdapter:
             payment_due_date=metadata.payment_due_date,
             minimum_due=metadata.minimum_due,
             amount_past_due=metadata.amount_past_due,
+            amount_to_pay=metadata.amount_to_pay,
             candidate_row_count=candidate_row_count,
             rows=tuple(rows),
         )

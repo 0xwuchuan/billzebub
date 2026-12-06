@@ -145,20 +145,21 @@ def test_subscribe_unsubscribe_and_vapid_endpoints(database: Database, tmp_path:
     payload = {
         "endpoint": "https://push.example.test/synthetic",
         "keys": {"p256dh": "synthetic-public", "auth": "synthetic-auth"},
-        "user_agent": "Synthetic Browser",
+        "user_agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)",
     }
     assert client.post("/api/v1/push-subscriptions", json=payload).status_code == 403
     response = client.post("/api/v1/push-subscriptions", headers=HEADERS, json=payload)
     assert response.status_code == 201, response.text
     wire = response.json()
-    assert set(wire) == {"id", "created_at", "user_agent", "last_success_at", "disabled_at"}
+    assert wire["name"] == "iPhone"
+    assert "disabled_at" not in wire
+    assert set(wire) >= {"id", "name", "created_at", "last_success_at", "user_agent"}
     with database.transaction() as session:
         session.scalars(select(PushSubscription)).one().disabled_at = datetime(
             2026, 1, 1, tzinfo=UTC
         )
     again = client.post("/api/v1/push-subscriptions", headers=HEADERS, json=payload)
     assert again.json()["id"] == wire["id"]
-    assert again.json()["disabled_at"] is None
     assert len(client.get("/api/v1/push-subscriptions").json()) == 1
     assert (
         client.delete(f"/api/v1/push-subscriptions/{wire['id']}", headers=HEADERS).status_code
@@ -183,3 +184,218 @@ def test_push_endpoints_require_owner_not_bearer(database: Database) -> None:
         ).status_code
         == 401
     )
+
+
+def test_last4_is_truncated_and_never_on_the_wire(database: Database, tmp_path: Path) -> None:
+    account_id = _account(database)
+    client = _client(database, tmp_path)
+    pan = "4111111111114821"
+    response = client.patch(
+        f"/api/v1/financial-accounts/{account_id}",
+        headers=HEADERS,
+        json={"statement_account_identifier": pan},
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["last4"] == "4821"
+    assert pan not in response.text
+    listing = client.get("/api/v1/financial-accounts")
+    assert listing.json()["items"][0]["last4"] == "4821"
+    assert pan not in listing.text
+
+
+def test_rule_change_prunes_estimated_rows_only(database: Database, tmp_path: Path) -> None:
+    account_id = _account(database)
+    client = _client(database, tmp_path)
+    first = client.patch(
+        f"/api/v1/financial-accounts/{account_id}",
+        headers=HEADERS,
+        json={"card_payment": {"due_rule_kind": "fixed_day", "due_day_of_month": 31}},
+    )
+    assert first.status_code == 200, first.text
+    assert first.json()["card_payment"]["reminders_enabled"] is True
+    assert len(first.json()["card_payment"]["next_due"]) == 2
+    with database.transaction() as session:
+        kept = session.scalars(select(PaymentDue).order_by(PaymentDue.cycle_key)).first()
+        assert kept is not None
+        kept.due_date_manual = True
+        kept_id = kept.id
+    second = client.patch(
+        f"/api/v1/financial-accounts/{account_id}",
+        headers=HEADERS,
+        json={
+            "card_payment": {
+                "due_rule_kind": "days_after_close",
+                "statement_close_day": 20,
+                "due_days_after_close": 21,
+                "due_day_of_month": None,
+            }
+        },
+    )
+    assert second.status_code == 200, second.text
+    with database.read() as session:
+        rows = session.scalars(select(PaymentDue)).all()
+        assert any(row.id == kept_id for row in rows)
+        assert len(rows) == 3
+        assert second.json()["card_payment"]["next_due"]
+
+
+def test_payment_due_list_get_edit_paid_undo_and_reset(database: Database, tmp_path: Path) -> None:
+    from datetime import date
+
+    account_id = _account(database)
+    payload = AccountPatch.model_validate(
+        {"card_payment": {"due_rule_kind": "fixed_day", "due_day_of_month": 15}}
+    )
+    patch_account(database, account_id, payload, date(2026, 12, 1))
+    client = _client(database, tmp_path)
+    items = client.get("/api/v1/payment-dues", params={"account_id": str(account_id)}).json()
+    assert items
+    due_id = items[0]["id"]
+    assert items[0]["status"] in {"upcoming", "due_today", "overdue"}
+    assert items[0]["source"]["due_date"] == "estimated from rule"
+    edited = client.patch(
+        f"/api/v1/payment-dues/{due_id}",
+        headers=HEADERS,
+        json={"due_date": "2026-12-20", "statement_balance": "80.00"},
+    )
+    assert edited.status_code == 200, edited.text
+    assert edited.json()["source"]["due_date"] == "edited"
+    assert edited.json()["source"]["statement_balance"] == "edited"
+    paid = client.post(
+        f"/api/v1/payment-dues/{due_id}/paid",
+        headers=HEADERS,
+        json={"paid_amount": "80.00"},
+    )
+    assert paid.status_code == 200
+    assert paid.json()["status"] == "paid"
+    again = client.post(f"/api/v1/payment-dues/{due_id}/paid", headers=HEADERS, json={})
+    assert again.json()["paid_amount"] == "80.00"
+    undone = client.post(f"/api/v1/payment-dues/{due_id}/undo-paid", headers=HEADERS)
+    assert undone.json()["paid_at"] is None
+    client.post(f"/api/v1/payment-dues/{due_id}/undo-paid", headers=HEADERS)
+    reset = client.post(f"/api/v1/payment-dues/{due_id}/reset", headers=HEADERS)
+    assert reset.status_code == 200, reset.text
+    assert reset.json()["source"]["due_date"] == "estimated from rule"
+    assert reset.json()["statement_balance"] is None
+    detail = client.get(f"/api/v1/payment-dues/{due_id}").json()
+    assert detail["id"] == due_id
+
+
+def test_test_notification_error_shapes(database: Database, tmp_path: Path) -> None:
+    from datetime import UTC, datetime
+    from uuid import uuid4
+
+    from billzebub.payment_reminders import send_test_notification
+    from billzebub.web_push import PushDeliveryError
+
+    client = _client(database, tmp_path)
+    missing = uuid4()
+    assert client.post(
+        f"/api/v1/push-subscriptions/{missing}/test", headers=HEADERS
+    ).status_code == 503 or client.post(
+        f"/api/v1/push-subscriptions/{missing}/test", headers=HEADERS
+    ).json()["detail"] in {"push_not_configured", "subscription_not_found"}
+    # Unconfigured host (no VAPID) → 503
+    response = client.post(f"/api/v1/push-subscriptions/{missing}/test", headers=HEADERS)
+    assert response.status_code == 503
+    assert response.json()["detail"] == "push_not_configured"
+
+    created = client.post(
+        "/api/v1/push-subscriptions",
+        headers=HEADERS,
+        json={
+            "endpoint": "https://push.example.test/synthetic",
+            "keys": {"p256dh": "synthetic-public", "auth": "synthetic-auth"},
+            "user_agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)",
+        },
+    )
+    subscription_id = created.json()["id"]
+    with database.transaction() as session:
+        subscription = session.get(PushSubscription, UUID(subscription_id))
+        assert subscription is not None
+        subscription.disabled_at = datetime(2026, 1, 1, tzinfo=UTC)
+
+    class _Sender:
+        enabled = True
+
+        def send(self, subscription: PushSubscription, payload: dict[str, str]) -> None:
+            raise AssertionError("disabled subscriptions must not be sent")
+
+    with database.transaction() as session:
+        assert send_test_notification(session, _Sender(), UUID(subscription_id)) == "disabled"
+
+    class _Failing:
+        enabled = True
+
+        def send(self, subscription: PushSubscription, payload: dict[str, str]) -> None:
+            raise PushDeliveryError(502)
+
+    with database.transaction() as session:
+        subscription = session.get(PushSubscription, UUID(subscription_id))
+        assert subscription is not None
+        subscription.disabled_at = None
+        assert send_test_notification(session, _Failing(), UUID(subscription_id)) == "failed"
+
+    listed = client.get("/api/v1/push-subscriptions").json()
+    assert len(listed) == 1
+    assert listed[0]["name"] == "iPhone"
+    assert "disabled_at" not in listed[0]
+
+
+def test_statement_fills_estimated_cycle_instead_of_duplicating(database: Database) -> None:
+    from decimal import Decimal
+
+    from billzebub.card_payments import accept_payment_due, cycle_key_for_extraction
+
+    account_id = _account(database)
+    payload = AccountPatch.model_validate(
+        {
+            "card_payment": {
+                "due_rule_kind": "days_after_close",
+                "statement_close_day": 20,
+                "due_days_after_close": 21,
+            }
+        }
+    )
+    patch_account(database, account_id, payload, date(2026, 11, 21))
+    from uuid6 import uuid7
+
+    from billzebub.persistence.models import Extraction, SourceArtifact
+
+    with database.transaction() as session:
+        artifact = SourceArtifact(
+            id=uuid7(),
+            sha256="a" * 64,
+            size=10,
+            media_type="application/pdf",
+            content_path="synthetic/a",
+            captured_at=datetime(2026, 11, 21, tzinfo=UTC),
+        )
+        session.add(artifact)
+        session.flush()
+        row = Extraction(
+            artifact_id=artifact.id,
+            financial_account_id=account_id,
+            adapter_key="synthetic",
+            parser_version="synthetic",
+            status="accepted",
+            statement_identity="synthetic-2026-11",
+            period_end=date(2026, 12, 11),
+            payment_due_date=date(2026, 12, 11),
+            closing_balance=Decimal("99.00"),
+            minimum_due=Decimal("10.00"),
+            statement_currency="SGD",
+            accepted_at=datetime(2026, 11, 21, tzinfo=UTC),
+        )
+        session.add(row)
+        session.flush()
+        account = session.get(FinancialAccount, account_id)
+        assert account is not None
+        accept_payment_due(session, account, row)
+        dues = session.scalars(select(PaymentDue).order_by(PaymentDue.cycle_key)).all()
+        assert len(dues) == 2
+        filled = next(item for item in dues if item.cycle_key == date(2026, 11, 20))
+        assert filled.statement_balance == Decimal("99.00")
+        assert filled.due_date == date(2026, 12, 11)
+        assert filled.extraction_id == row.id
+        assert cycle_key_for_extraction(payload.card_payment, row) == date(2026, 11, 20)
