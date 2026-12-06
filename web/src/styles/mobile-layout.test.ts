@@ -242,8 +242,25 @@ describe("phone layout contracts", () => {
     expect(title).toMatch(/\.merchant-group h2\s*\{[^}]*min-width:\s*0/);
     expect(title).toMatch(/-webkit-line-clamp:\s*2/);
     expect(title).toMatch(/-webkit-box-orient:\s*vertical/);
-    expect(title).toMatch(
-      /\.merchant-meta-total\s*\{[^}]*white-space:\s*nowrap/,
+  });
+
+  it("wraps merchant meta only between segments, never inside dates or amount", () => {
+    expect(screens).toMatch(
+      /\.merchant-dates,\s*\.merchant-meta-total\s*\{[^}]*white-space:\s*nowrap/,
+    );
+  });
+
+  it("gives clipped focus stops an inset ring and a visible skip link", () => {
+    expect(base).toMatch(
+      /\.recurring-strip:focus-visible,\s*\.cat-picker-trigger:focus-visible,\s*\.tx-row-main:focus-visible\s*\{[^}]*outline-offset:\s*-2px/,
+    );
+    expect(base).toMatch(/\.skip-link:focus-visible\s*\{[^}]*clip:\s*auto/);
+    expect(shell).toMatch(
+      /\.rail-body\s*\{[^}]*margin-inline:\s*-6px;[^}]*padding-inline:\s*6px/,
+    );
+    expect(shell).toMatch(/\.stage\s*\{[^}]*scroll-padding-block/);
+    expect(shell).toMatch(
+      /\.drawer-hero \.decision-subject\s*\{[^}]*-webkit-line-clamp:\s*3/,
     );
   });
 

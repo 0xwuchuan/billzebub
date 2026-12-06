@@ -1,4 +1,5 @@
 import geistUrl from "@fontsource-variable/geist/files/geist-latin-wght-normal.woff2?url";
+import geistMonoUrl from "@fontsource-variable/geist-mono/files/geist-mono-latin-wght-normal.woff2?url";
 import { Agentation } from "agentation";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
@@ -9,14 +10,20 @@ import "./styles/base.css";
 import "./styles/shell.css";
 import "./styles/screens.css";
 
-localStorage.removeItem("bz.theme");
-const fontPreload = document.createElement("link");
-fontPreload.rel = "preload";
-fontPreload.as = "font";
-fontPreload.type = "font/woff2";
-fontPreload.crossOrigin = "anonymous";
-fontPreload.href = geistUrl;
-document.head.append(fontPreload);
+try {
+  localStorage.removeItem("bz.theme");
+} catch {
+  // Storage can be blocked (private mode); the stale key is harmless then.
+}
+for (const href of [geistUrl, geistMonoUrl]) {
+  const fontPreload = document.createElement("link");
+  fontPreload.rel = "preload";
+  fontPreload.as = "font";
+  fontPreload.type = "font/woff2";
+  fontPreload.crossOrigin = "anonymous";
+  fontPreload.href = href;
+  document.head.append(fontPreload);
+}
 
 const root = document.getElementById("root");
 

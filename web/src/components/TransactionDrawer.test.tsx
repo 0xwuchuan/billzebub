@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { Transaction } from "../api";
@@ -88,5 +88,83 @@ describe("TransactionDrawer", () => {
     expect(document.querySelector(".tx-detail")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Close detail" }));
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("moves focus into the phone drawer, traps Tab, and returns focus on close", () => {
+    window.matchMedia = ((query: string) => ({
+      matches: query.includes("max-width"),
+      media: query,
+      onchange: null,
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+      addListener: () => undefined,
+      removeListener: () => undefined,
+      dispatchEvent: () => false,
+    })) as typeof window.matchMedia;
+    const drawer = (open: Transaction | null) => (
+      <>
+        <button type="button">Synthetic opener row</button>
+        <TransactionDrawer
+          transaction={open}
+          categories={[]}
+          draft=""
+          saving={false}
+          onDraft={() => undefined}
+          onSave={() => undefined}
+          onClose={() => undefined}
+        />
+      </>
+    );
+    const { rerender } = render(drawer(null));
+    const opener = screen.getByRole("button", { name: "Synthetic opener row" });
+    opener.focus();
+
+    rerender(drawer(transaction));
+    const dialog = screen.getByRole("dialog", { name: "Synthetic Coffee" });
+    expect(dialog).toContainElement(document.activeElement as HTMLElement);
+    expect(document.activeElement).toBe(
+      within(dialog).getByRole("button", { name: "Close" }),
+    );
+
+    const stops = Array.from(
+      dialog.querySelectorAll<HTMLElement>(
+        "a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled])",
+      ),
+    );
+    const first = stops[0];
+    const last = stops.at(-1);
+    expect(first).toBeDefined();
+    expect(last).toBeDefined();
+    last?.focus();
+    fireEvent.keyDown(document, { key: "Tab" });
+    expect(document.activeElement).toBe(first);
+    fireEvent.keyDown(document, { key: "Tab", shiftKey: true });
+    expect(document.activeElement).toBe(last);
+    opener.focus();
+    fireEvent.keyDown(document, { key: "Tab" });
+    expect(dialog).toContainElement(document.activeElement as HTMLElement);
+
+    rerender(drawer(null));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.activeElement).toBe(opener);
+  });
+
+  it("does not trap focus in the desk detail pane", () => {
+    const outside = document.createElement("button");
+    document.body.append(outside);
+    outside.focus();
+    render(
+      <TransactionDrawer
+        transaction={transaction}
+        categories={[]}
+        draft=""
+        saving={false}
+        onDraft={() => undefined}
+        onSave={() => undefined}
+        onClose={() => undefined}
+      />,
+    );
+    expect(document.activeElement).toBe(outside);
+    outside.remove();
   });
 });

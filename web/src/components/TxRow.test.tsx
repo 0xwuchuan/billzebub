@@ -31,6 +31,55 @@ function transaction(overrides: Partial<Transaction> = {}): Transaction {
 
 describe("TxRow", () => {
   it.each([
+    ["refund", "-12.34", "Refund"],
+    ["reimbursement", "-5.00", "Reimbursement"],
+  ] as const)(
+    "names the kind on a green %s row that prints a minus sign",
+    (kind, amount, label) => {
+      const { container } = render(
+        <TxRow
+          transaction={transaction({
+            kind,
+            posted_amount: { amount, currency: "SGD" },
+          })}
+          onOpen={() => undefined}
+        />,
+      );
+      const figure = container.querySelector(".tx-amount");
+      expect(figure).toHaveClass("is-income");
+      expect(figure).toHaveTextContent(/Money in: −SGD/);
+      expect(figure).toHaveAttribute("title", `Money in · ${label}`);
+      expect(
+        within(
+          container.querySelector(".tx-row-status") as HTMLElement,
+        ).getByText(label),
+      ).toBeInTheDocument();
+      expect(figure).toHaveTextContent("Money in:");
+    },
+  );
+
+  it("adds no kind label to plus-signed income or to spend", () => {
+    for (const [kind, amount] of [
+      ["income", "12.34"],
+      ["expense", "-12.34"],
+    ] as const) {
+      const { container, unmount } = render(
+        <TxRow
+          transaction={transaction({
+            kind,
+            posted_amount: { amount, currency: "SGD" },
+          })}
+          onOpen={() => undefined}
+        />,
+      );
+      const status = container.querySelector(".tx-row-status") as HTMLElement;
+      expect(within(status).queryByText("Income")).toBeNull();
+      expect(within(status).queryByText("Expense")).toBeNull();
+      unmount();
+    }
+  });
+
+  it.each([
     ["income", "12.34", true],
     ["income", "-12.34", true],
     ["refund", "-12.34", true],

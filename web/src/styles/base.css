@@ -621,3 +621,27 @@ textarea {
   font-variant-numeric: tabular-nums slashed-zero;
   letter-spacing: -0.01em;
 }
+
+/* Skip link: hidden until keyboard focus. */
+.skip-link:focus-visible {
+  position: fixed;
+  top: calc(8px + env(safe-area-inset-top, 0px));
+  left: 8px;
+  z-index: 100;
+  width: auto;
+  height: auto;
+  padding: var(--bz-space-2) var(--bz-space-3);
+  overflow: visible;
+  clip: auto;
+  border-radius: var(--bz-radius-control);
+  background: var(--bz-bg-overlay);
+  color: var(--bz-text);
+  box-shadow: var(--bz-shadow);
+}
+
+/* Stops flush against an overflow-clipped container draw the ring inside. */
+.recurring-strip:focus-visible,
+.cat-picker-trigger:focus-visible,
+.tx-row-main:focus-visible {
+  outline-offset: -2px;
+}

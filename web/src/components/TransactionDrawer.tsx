@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import type { Category, Transaction } from "../api";
+import { useDialogFocus } from "../hooks/useDialogFocus";
 import { useOverlayMedia } from "../hooks/useOverlayMedia";
 import {
   buildPickerRows,
@@ -61,29 +62,44 @@ export function TransactionDrawer({
     />
   );
   if (overlay) {
-    return (
-      <>
-        <button
-          className="drawer-backdrop open"
-          type="button"
-          aria-label="Close detail"
-          onClick={onClose}
-        />
-        <aside
-          className="drawer open"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="drawer-title"
-        >
-          {body}
-        </aside>
-      </>
-    );
+    return <ModalDrawer onClose={onClose}>{body}</ModalDrawer>;
   }
   return (
     <aside className="tx-detail" aria-labelledby="drawer-title">
       {body}
     </aside>
+  );
+}
+
+function ModalDrawer({
+  onClose,
+  children,
+}: {
+  onClose: () => void;
+  children: ReactNode;
+}) {
+  const ref = useRef<HTMLElement>(null);
+  useDialogFocus(ref);
+  return (
+    <>
+      <button
+        className="drawer-backdrop open"
+        type="button"
+        aria-label="Close detail"
+        tabIndex={-1}
+        onClick={onClose}
+      />
+      <aside
+        ref={ref}
+        className="drawer open"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="drawer-title"
+        tabIndex={-1}
+      >
+        {children}
+      </aside>
+    </>
   );
 }
 
