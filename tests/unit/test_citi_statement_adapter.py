@@ -1,3 +1,4 @@
+import logging
 import re
 from datetime import date
 from pathlib import Path
@@ -86,6 +87,19 @@ def _premiermiles_lines(due_lines: list[str] | None = None) -> list[str]:
     ]
 
 
+def _assert_due_date_cycle_warning(caplog: pytest.LogCaptureFixture) -> None:
+    messages = [
+        record.getMessage()
+        for record in caplog.records
+        if record.name == "billzebub.statement_adapters.citi" and record.levelno >= logging.WARNING
+    ]
+    assert any("payment_due_date" in message for message in messages)
+    for message in messages:
+        assert "2026" not in message
+        assert "July" not in message
+        assert "August" not in message
+
+
 @pytest.mark.parametrize(
     "due_lines",
     [
@@ -93,26 +107,30 @@ def _premiermiles_lines(due_lines: list[str] | None = None) -> list[str]:
         ["Payment Due Date:", "July 30, 2026"],
     ],
 )
-def test_citi_premiermiles_uses_existing_transaction_fallback_not_due_date(
+def test_citi_premiermiles_uses_payment_due_date_when_statement_date_is_absent(
     tmp_path: Path,
     due_lines: list[str],
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     pdf = tmp_path / "eStatement_July.pdf"
     _write_lines(pdf, _premiermiles_lines(due_lines))
 
     assert citi_credit_card_adapter().discover_account_identifiers(pdf, ()) == ("4444",)
-    candidate = citi_credit_card_adapter().extract(pdf, ())
+    with caplog.at_level(logging.WARNING, logger="billzebub.statement_adapters.citi"):
+        candidate = citi_credit_card_adapter().extract(pdf, ())
 
+    assert candidate.statement_date == date(2026, 7, 30)
     assert candidate.payment_due_date == date(2026, 7, 30)
-    assert candidate.period_start == date(2026, 6, 26)
-    assert candidate.period_end == date(2026, 7, 25)
+    assert candidate.period_start == date(2026, 7, 1)
+    assert candidate.period_end == date(2026, 7, 30)
     assert [row.provider_transaction_date for row in candidate.rows] == [
         date(2026, 7, 10),
         date(2026, 7, 20),
         date(2026, 7, 25),
     ]
     assert [row.posted_amount_text for row in candidate.rows] == ["-10.00", "5.00", "2.00"]
-    assert re.fullmatch(r"citi:2026-07-25:[0-9a-f]{16}", candidate.statement_identity)
+    assert re.fullmatch(r"citi:2026-07-30:[0-9a-f]{16}", candidate.statement_identity)
+    _assert_due_date_cycle_warning(caplog)
 
 
 def test_citi_rewards_statement_date_wins_over_payment_due_date_and_filename(
@@ -313,8 +331,10 @@ def test_citi_payment_due_date_accepts_day_month_comma(tmp_path: Path) -> None:
 
     candidate = citi_credit_card_adapter().extract(pdf, ())
 
+    assert candidate.statement_date == date(2026, 3, 30)
     assert candidate.payment_due_date == date(2026, 3, 30)
-    assert candidate.period_start == date(2026, 2, 26)
+    assert candidate.period_start == date(2026, 3, 1)
+    assert candidate.period_end == date(2026, 3, 30)
     assert candidate.account_identifier == "4444"
     assert [row.provider_transaction_date for row in candidate.rows] == [
         date(2026, 3, 10),
@@ -911,7 +931,9 @@ def test_citi_blank_due_date_is_none(tmp_path: Path, blank: str) -> None:
     assert citi_credit_card_adapter().extract(pdf, ()).payment_due_date is None
 
 
-def test_citi_due_date_alone_does_not_supply_cycle(tmp_path: Path) -> None:
+def test_citi_due_date_alone_supplies_cycle_and_logs_field_warning(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
     pdf = tmp_path / "synthetic.pdf"
     _write_lines(
         pdf,
@@ -924,8 +946,13 @@ def test_citi_due_date_alone_does_not_supply_cycle(tmp_path: Path) -> None:
             "1111222233334444 0.00",
         ],
     )
-    with pytest.raises(StatementAdapterError, match="statement_metadata_missing"):
-        citi_credit_card_adapter().extract(pdf, ())
+    with caplog.at_level(logging.WARNING, logger="billzebub.statement_adapters.citi"):
+        candidate = citi_credit_card_adapter().extract(pdf, ())
+
+    assert candidate.statement_date == candidate.period_end == date(2026, 8, 15)
+    assert candidate.payment_due_date == date(2026, 8, 15)
+    assert candidate.statement_identity.startswith("citi:2026-08-15:")
+    _assert_due_date_cycle_warning(caplog)
 
 
 @pytest.mark.parametrize("minimum", [None, "Total Minimum Payment", "MINIMUM PAYMENT"])

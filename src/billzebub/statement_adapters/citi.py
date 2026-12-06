@@ -253,11 +253,13 @@ def _fallback_statement_date(statement: Any, lines: list[str]) -> date | None:
     two-column header whose dates sit on the following line. A statement-period
     range is next: dateparser rejects ``12 Feb 2026 - 11 Mar 2026``, which is
     the March PremierMiles shape, and the range end is the cycle end.
-    Payment Due Date never anchors the cycle. A filename
-    month and year uses the last day of that month. Transaction dates are used
-    only when one printed year places every transaction inside a 35-day cycle.
-    A zero-total statement with no transactions then uses one printed
-    ``Month YYYY`` as that month's last day.
+    Payment Due Date remains the cycle anchor when those are absent, and is
+    also stored as ``payment_due_date``. A warning names the field only. ``---``
+    is a blank due date, not a parsed date and not an ambiguous candidate. A
+    filename month and year uses the last day of that month. Transaction dates
+    are used only when one printed year places every transaction inside a
+    35-day cycle. A zero-total statement with no transactions then uses one
+    printed ``Month YYYY`` as that month's last day.
     """
     for found in (
         _labeled_statement_dates(lines),
@@ -266,6 +268,10 @@ def _fallback_statement_date(statement: Any, lines: list[str]) -> date | None:
         resolved = _one_date(found)
         if resolved is not None:
             return resolved
+    due_date = _one_date(_payment_due_dates(lines))
+    if due_date is not None:
+        logger.warning("statement_date derived from payment_due_date")
+        return due_date
     filename_date = _filename_statement_date(getattr(statement, "file_path", None))
     if filename_date is not None:
         return filename_date
