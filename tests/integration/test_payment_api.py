@@ -1,6 +1,8 @@
-from datetime import UTC, date, datetime
+import hashlib
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from uuid import UUID
+from zoneinfo import ZoneInfo
 
 import pytest
 from fastapi.testclient import TestClient
@@ -152,14 +154,29 @@ def test_subscribe_unsubscribe_and_vapid_endpoints(database: Database, tmp_path:
     assert response.status_code == 201, response.text
     wire = response.json()
     assert wire["name"] == "iPhone"
-    assert "disabled_at" not in wire
-    assert set(wire) >= {"id", "name", "created_at", "last_success_at", "user_agent"}
+    assert wire["disabled_at"] is None
+    assert set(wire) >= {"id", "name", "created_at", "last_success_at", "disabled_at", "user_agent"}
+    # Hash only: the push endpoint URL itself never goes back on the wire.
+    assert (
+        wire["endpoint_hash"] == hashlib.sha256(b"https://push.example.test/synthetic").hexdigest()
+    )
+    assert "push.example.test" not in response.text
+    created_at = datetime.fromisoformat(wire["created_at"])
+    assert created_at.tzinfo is not None
+    offset = created_at.utcoffset()
+    assert offset is not None
+    assert offset.total_seconds() == 8 * 3600
     with database.transaction() as session:
         session.scalars(select(PushSubscription)).one().disabled_at = datetime(
             2026, 1, 1, tzinfo=UTC
         )
+    listed = client.get("/api/v1/push-subscriptions").json()
+    assert len(listed) == 1
+    gone_at = datetime.fromisoformat(listed[0]["disabled_at"])
+    assert gone_at == datetime(2026, 1, 1, 8, tzinfo=ZoneInfo("Asia/Singapore"))
     again = client.post("/api/v1/push-subscriptions", headers=HEADERS, json=payload)
     assert again.json()["id"] == wire["id"]
+    assert again.json()["disabled_at"] is None
     assert len(client.get("/api/v1/push-subscriptions").json()) == 1
     assert (
         client.delete(f"/api/v1/push-subscriptions/{wire['id']}", headers=HEADERS).status_code
@@ -268,8 +285,15 @@ def test_payment_due_list_get_edit_paid_undo_and_reset(database: Database, tmp_p
     )
     assert paid.status_code == 200
     assert paid.json()["status"] == "paid"
+    from datetime import datetime
+
+    paid_at = datetime.fromisoformat(paid.json()["paid_at"])
+    assert paid_at.tzinfo is not None
+    assert paid_at.utcoffset() == timedelta(hours=8)
     again = client.post(f"/api/v1/payment-dues/{due_id}/paid", headers=HEADERS, json={})
     assert again.json()["paid_amount"] == "80.00"
+    again_at = datetime.fromisoformat(again.json()["paid_at"])
+    assert again_at == paid_at
     undone = client.post(f"/api/v1/payment-dues/{due_id}/undo-paid", headers=HEADERS)
     assert undone.json()["paid_at"] is None
     client.post(f"/api/v1/payment-dues/{due_id}/undo-paid", headers=HEADERS)
@@ -339,7 +363,7 @@ def test_test_notification_error_shapes(database: Database, tmp_path: Path) -> N
     listed = client.get("/api/v1/push-subscriptions").json()
     assert len(listed) == 1
     assert listed[0]["name"] == "iPhone"
-    assert "disabled_at" not in listed[0]
+    assert listed[0]["disabled_at"] is None
 
 
 def test_statement_fills_estimated_cycle_instead_of_duplicating(database: Database) -> None:
@@ -399,3 +423,93 @@ def test_statement_fills_estimated_cycle_instead_of_duplicating(database: Databa
         assert filled.due_date == date(2026, 12, 11)
         assert filled.extraction_id == row.id
         assert cycle_key_for_extraction(payload.card_payment, row) == date(2026, 11, 20)
+
+
+def test_test_notification_410_disables_subscription(database: Database) -> None:
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    from uuid6 import uuid7
+
+    from billzebub.payment_reminders import send_test_notification
+    from billzebub.web_push import PushDeliveryError
+
+    sgt = ZoneInfo("Asia/Singapore")
+    stamp = datetime(2026, 12, 6, 9, 0, tzinfo=sgt)
+    subscription_id = uuid7()
+    with database.transaction() as session:
+        session.add(
+            PushSubscription(
+                id=subscription_id,
+                endpoint="https://push.example.test/gone",
+                p256dh="synthetic-public",
+                auth="synthetic-auth",
+                user_agent="Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)",
+            )
+        )
+
+    class _Gone:
+        enabled = True
+
+        def send(self, subscription: PushSubscription, payload: dict[str, str]) -> None:
+            raise PushDeliveryError(410)
+
+    with database.transaction() as session:
+        assert (
+            send_test_notification(session, _Gone(), subscription_id, clock=lambda: stamp) == "gone"
+        )
+        row = session.get(PushSubscription, subscription_id)
+        assert row is not None
+        assert row.disabled_at == stamp
+
+    class _Missing:
+        enabled = True
+
+        def send(self, subscription: PushSubscription, payload: dict[str, str]) -> None:
+            raise PushDeliveryError(404)
+
+    with database.transaction() as session:
+        row = session.get(PushSubscription, subscription_id)
+        assert row is not None
+        row.disabled_at = None
+        assert (
+            send_test_notification(session, _Missing(), subscription_id, clock=lambda: stamp)
+            == "gone"
+        )
+        gone = session.get(PushSubscription, subscription_id)
+        assert gone is not None
+        assert gone.disabled_at == stamp
+
+
+def test_payment_due_list_covers_large_days_after_close(database: Database, tmp_path: Path) -> None:
+    from billzebub.card_payments import CardPaymentWire, next_cycles
+    from billzebub.payment_api import _today
+
+    account_id = _account(database)
+    payload = AccountPatch.model_validate(
+        {
+            "card_payment": {
+                "due_rule_kind": "days_after_close",
+                "statement_close_day": 16,
+                "due_days_after_close": 200,
+            }
+        }
+    )
+    today = _today()
+    patch_account(database, account_id, payload, today)
+    expected = [
+        due.isoformat()
+        for _cycle, due in next_cycles(
+            CardPaymentWire.model_validate(payload.card_payment),
+            today,
+        )
+    ]
+    assert expected
+    items = (
+        _client(database, tmp_path)
+        .get("/api/v1/payment-dues", params={"account_id": str(account_id)})
+        .json()
+    )
+    got = {item["due_date"] for item in items}
+    for due in expected:
+        assert due in got, f"{due} missing from {got}; window must cover next 2 cycles"

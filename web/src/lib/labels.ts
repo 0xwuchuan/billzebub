@@ -104,6 +104,28 @@ export function dateGroupLabel(isoDay: string, today: Date): string {
   return `${weekday}, ${monthName} ${day}`;
 }
 
+export function weekdayLabel(isoDate: string): string {
+  const parts = isoDate.split("-");
+  const year = Number(parts[0]);
+  const month = Number(parts[1]);
+  const day = Number(parts[2]);
+  if (
+    !Number.isFinite(year) ||
+    !Number.isFinite(month) ||
+    !Number.isFinite(day)
+  ) {
+    return "";
+  }
+  const names = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+  return names[new Date(year, month - 1, day).getDay()] ?? "";
+}
+
+export function weekdayDayMonth(isoDate: string): string {
+  const weekday = weekdayLabel(isoDate);
+  const rest = dayMonthLabel(isoDate);
+  return weekday === "" ? rest : `${weekday} ${rest}`;
+}
+
 export function dayMonthLabel(isoDate: string): string {
   const parts = isoDate.split("-");
   const day = parts[2];
@@ -235,4 +257,56 @@ export function messageFor(error: unknown): string {
   return error instanceof ApiError
     ? error.message
     : "The local workspace is unavailable. Check the API and refresh.";
+}
+
+const ISSUER_ACRONYMS = new Set(["dbs", "uob", "ocbc", "hsbc", "cimb"]);
+
+/** Short, human issuer name: "citi" → "Citi", "dbs" → "DBS". */
+export function issuerLabel(institution: string): string {
+  const trimmed = institution.trim();
+  if (trimmed === "") {
+    return "";
+  }
+  if (ISSUER_ACRONYMS.has(trimmed.toLowerCase())) {
+    return trimmed.toUpperCase();
+  }
+  const [first = "", ...rest] = trimmed;
+  return `${first.toUpperCase()}${rest.join("").toLowerCase()}`;
+}
+
+const GENERIC_SAVE = new Set(
+  [
+    "Invalid request",
+    "invalid_request",
+    "Bad Request",
+    "Validation Error",
+    "Validation error",
+  ].map((item) => item.toLowerCase()),
+);
+
+export const SAVE_ERROR_COPY = "Couldn't save. Check the fields and try again.";
+
+/** Footer copy for a failed card save: keep field-specific messages, rewrite titles. */
+export function saveErrorMessage(error: unknown): string {
+  const message =
+    error instanceof Error && error.message.trim() !== ""
+      ? error.message.trim()
+      : messageFor(error);
+  if (GENERIC_SAVE.has(message.toLowerCase())) {
+    return SAVE_ERROR_COPY;
+  }
+  return message;
+}
+
+export function removeDeviceCopy(
+  device: { name: string; created_at: string },
+  isThis: boolean,
+): string {
+  if (isThis) {
+    return "Remove this iPhone? It will stop getting reminders.";
+  }
+  if (device.name.toLowerCase() === "iphone") {
+    return `Remove iPhone added ${dayMonthLabel(device.created_at.slice(0, 10))}? It will stop getting reminders.`;
+  }
+  return `Remove this ${device.name}? It will stop getting reminders.`;
 }

@@ -501,7 +501,7 @@ describe("App", () => {
       mockWorkspace({ transactions: [], reviews: [], categories: [] }),
     );
     render(<App />);
-    expect(await screen.findByText("Financial Accounts")).toBeInTheDocument();
+    expect(await screen.findByText("Go to Accounts →")).toBeInTheDocument();
     expect(
       screen.queryByRole("heading", { name: "Appearance" }),
     ).not.toBeInTheDocument();
@@ -1203,19 +1203,16 @@ describe("App", () => {
     expect(screen.getByText(/Citi PremierMiles • 8899/)).toBeInTheDocument();
     expect(screen.queryByText(/Sy•/)).not.toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: "Add account" }));
-    fireEvent.change(screen.getByLabelText("Kind"), {
-      target: { value: "paylah" },
-    });
-    fireEvent.change(screen.getByLabelText("Slug"), {
-      target: { value: "synthetic-paylah" },
-    });
-    fireEvent.change(screen.getByLabelText("Display name"), {
+    fireEvent.click(screen.getByRole("button", { name: "Go to Accounts →" }));
+    expect(
+      await screen.findByRole("button", { name: /^\+ Add card/ }),
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /^\+ Add card/ }));
+    fireEvent.change(await screen.findByLabelText("Name"), {
       target: { value: "Synthetic PayLah" },
     });
-    fireEvent.click(
-      screen.getByRole("button", { name: "Create Financial Account" }),
-    );
+    fireEvent.click(screen.getByRole("option", { name: "DBS" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => {
       expect(fetchMock).toHaveBeenCalledWith(
         "/api/v1/financial-accounts",
@@ -1225,14 +1222,19 @@ describe("App", () => {
             slug: "synthetic-paylah",
             display_name: "Synthetic PayLah",
             institution: "dbs",
-            kind: "paylah",
+            kind: "credit_card",
             default_currency: "SGD",
+            statement_adapter_key: "dbs-credit-card",
           }),
         }),
       );
     });
     expect(screen.getAllByText("Synthetic PayLah").length).toBeGreaterThan(0);
 
+    fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+    expect(
+      await screen.findByRole("button", { name: "Map card" }),
+    ).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Map card" }));
     fireEvent.change(screen.getByLabelText("Apple Wallet card label"), {
       target: { value: "Citi Rewards" },
@@ -1356,6 +1358,7 @@ describe("Recurrings navigation", () => {
       "Review",
       "Transactions",
       "Recurrings",
+      "Accounts",
       "Imports",
     ]);
     const recurrings = within(rail).getByRole("button", { name: "Recurrings" });
@@ -1431,6 +1434,9 @@ describe("parseHash", () => {
         importId: null,
         accountId: null,
         recurringTab: "",
+        accountsTab: "",
+        paymentDueId: null,
+        settingsSection: "",
       }),
     ).toBe("#/review/blocking");
     expect(hashFor({ ...parseHash("#/settings", true) })).toBe("#/settings");
@@ -1445,6 +1451,9 @@ describe("parseHash", () => {
       importId: "00000000-0000-0000-0000-000000000099",
       accountId: null,
       recurringTab: "",
+      accountsTab: "",
+      paymentDueId: null,
+      settingsSection: "",
     });
     expect(
       parseHash("#/imports?account=00000000-0000-0000-0000-000000000021", true),
@@ -1456,6 +1465,9 @@ describe("parseHash", () => {
       importId: null,
       accountId: "00000000-0000-0000-0000-000000000021",
       recurringTab: "",
+      accountsTab: "",
+      paymentDueId: null,
+      settingsSection: "",
     });
     expect(
       hashFor({
@@ -1466,11 +1478,17 @@ describe("parseHash", () => {
         importId: null,
         accountId: "00000000-0000-0000-0000-000000000021",
         recurringTab: "",
+        accountsTab: "",
+        paymentDueId: null,
+        settingsSection: "",
       }),
     ).toBe("#/imports?account=00000000-0000-0000-0000-000000000021");
     expect(parseHash("#/recurrings", true)).toMatchObject({
       page: "recurrings",
       recurringTab: "",
+      accountsTab: "",
+      paymentDueId: null,
+      settingsSection: "",
     });
     expect(parseHash("#/recurrings/proposed", true).recurringTab).toBe(
       "proposed",
@@ -1637,6 +1655,18 @@ function mockWorkspace(input: {
     }
     if (url === "/api/v1/financial-accounts") {
       return json({ items: input.accounts ?? [] });
+    }
+    if (
+      url === "/api/v1/payment-dues" ||
+      url.startsWith("/api/v1/payment-dues?")
+    ) {
+      return json([]);
+    }
+    if (url === "/api/v1/push-subscriptions") {
+      return json([]);
+    }
+    if (url === "/api/v1/push/vapid-public-key") {
+      return json({ enabled: false, public_key: null });
     }
     if (url === "/api/v1/statement-adapters") {
       return json({

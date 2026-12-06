@@ -125,4 +125,77 @@
   --bz-t-enter: 220ms;
   --bz-t-drawer: 240ms;
   --bz-press: 0.97;
+
+  /* Card faces: hue at 46% over raised, 14% over canvas, text always --bz-text. */
+  --bz-card-face-text: var(--bz-text);
+  --bz-card-face-blue: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--bz-hue-blue) 46%, var(--bz-bg-raised)),
+    color-mix(in srgb, var(--bz-hue-blue) 14%, var(--bz-bg))
+  );
+  --bz-card-face-blue-border: color-mix(
+    in srgb,
+    var(--bz-hue-blue) 42%,
+    var(--bz-border)
+  );
+  --bz-card-face-purple: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--bz-hue-purple) 46%, var(--bz-bg-raised)),
+    color-mix(in srgb, var(--bz-hue-purple) 14%, var(--bz-bg))
+  );
+  --bz-card-face-purple-border: color-mix(
+    in srgb,
+    var(--bz-hue-purple) 42%,
+    var(--bz-border)
+  );
+  --bz-card-face-magenta: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--bz-hue-magenta) 46%, var(--bz-bg-raised)),
+    color-mix(in srgb, var(--bz-hue-magenta) 14%, var(--bz-bg))
+  );
+  --bz-card-face-magenta-border: color-mix(
+    in srgb,
+    var(--bz-hue-magenta) 42%,
+    var(--bz-border)
+  );
+  --bz-card-face-orange: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--bz-hue-orange) 46%, var(--bz-bg-raised)),
+    color-mix(in srgb, var(--bz-hue-orange) 14%, var(--bz-bg))
+  );
+  --bz-card-face-orange-border: color-mix(
+    in srgb,
+    var(--bz-hue-orange) 42%,
+    var(--bz-border)
+  );
+  --bz-card-face-green: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--bz-hue-green) 46%, var(--bz-bg-raised)),
+    color-mix(in srgb, var(--bz-hue-green) 14%, var(--bz-bg))
+  );
+  --bz-card-face-green-border: color-mix(
+    in srgb,
+    var(--bz-hue-green) 42%,
+    var(--bz-border)
+  );
+  --bz-card-face-yellow: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--bz-hue-yellow) 46%, var(--bz-bg-raised)),
+    color-mix(in srgb, var(--bz-hue-yellow) 14%, var(--bz-bg))
+  );
+  --bz-card-face-yellow-border: color-mix(
+    in srgb,
+    var(--bz-hue-yellow) 42%,
+    var(--bz-border)
+  );
+  --bz-card-face-graphite: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--bz-chart-2) 46%, var(--bz-bg-raised)),
+    color-mix(in srgb, var(--bz-chart-2) 14%, var(--bz-bg))
+  );
+  --bz-card-face-graphite-border: color-mix(
+    in srgb,
+    var(--bz-chart-2) 42%,
+    var(--bz-border)
+  );
 }

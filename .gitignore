@@ -54,3 +54,7 @@ web/dist/
 *.log
 .tmp/
 tmp/
+
+# Playwright
+web/test-results/
+web/playwright-report/

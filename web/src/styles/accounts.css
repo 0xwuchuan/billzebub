@@ -1,0 +1,1097 @@
+/* Accounts + payment-due UI. Keep shell.css / screens.css untouched. */
+
+.accounts-page,
+.accounts-notify,
+.upcoming-strip {
+  --card-face-radius: 1rem;
+}
+
+.accounts-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--bz-space-3);
+  margin-bottom: var(--bz-space-4);
+}
+
+.accounts-toolbar .filters {
+  display: flex;
+  gap: var(--bz-space-2);
+}
+
+.accounts-section-label {
+  margin: var(--bz-space-5) 0 var(--bz-space-3);
+  color: var(--bz-text-3);
+  font-size: var(--bz-text-xs);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.accounts-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  gap: 16px;
+}
+
+.card-face {
+  display: block;
+  position: relative;
+  width: 100%;
+  aspect-ratio: 1.586;
+  padding: 1rem 1.1rem;
+  overflow: hidden;
+  appearance: none;
+  border: 1px solid var(--card-face-border);
+  border-radius: calc(var(--bz-radius-lg) + 2px);
+  background: var(--card-face-fill);
+  box-shadow: inset 0 1px 0 color-mix(in srgb, #fff 14%, transparent);
+  color: var(--bz-card-face-text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.card-face::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(
+    120% 80% at 80% -10%,
+    color-mix(in srgb, #fff 14%, transparent),
+    transparent 55%
+  );
+  pointer-events: none;
+}
+
+.card-face.is-ghost {
+  display: grid;
+  place-items: center;
+  background: transparent;
+  border: 1px dashed var(--bz-border);
+  color: var(--bz-text-3);
+  cursor: pointer;
+}
+
+.card-face-top,
+.card-face-bottom {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.card-face-bottom {
+  position: absolute;
+  right: 1.1rem;
+  bottom: 1rem;
+  left: 1.1rem;
+  align-items: flex-end;
+}
+
+.card-face-name {
+  display: -webkit-box;
+  overflow: hidden;
+  min-width: 0;
+  font-size: 1rem;
+  font-weight: 600;
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+}
+
+.card-face-issuer,
+.card-face-network {
+  overflow: hidden;
+  color: var(--bz-card-face-text);
+  font-size: var(--bz-text-xs);
+  text-overflow: ellipsis;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  white-space: nowrap;
+}
+
+.card-face-last4 {
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.08em;
+}
+
+.due-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem 0.75rem;
+  margin-top: 0.7rem;
+  min-height: 2.5rem;
+}
+
+.due-line-main {
+  display: flex;
+  flex: 1 1 12rem;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.35rem 0.55rem;
+  min-width: 0;
+}
+
+.due-line-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.status-dot {
+  width: 0.45rem;
+  height: 0.45rem;
+  border-radius: 99px;
+  background: var(--bz-text-3);
+}
+
+.status-dot.is-due_today {
+  background: var(--bz-warning);
+}
+
+.status-dot.is-overdue {
+  background: var(--bz-danger);
+}
+
+.status-dot.is-paid {
+  background: var(--bz-success);
+}
+
+.status-dot.is-upcoming {
+  background: var(--bz-hue-blue);
+}
+
+.due-line-meta,
+.source-label,
+.due-min {
+  color: var(--bz-text-3);
+  font-size: var(--bz-text-xs);
+}
+
+.due-amount {
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+
+.due-line .btn.is-urgent,
+.mark-paid-round.is-urgent,
+.mark-paid.is-urgent {
+  background: var(--bz-accent);
+  border-color: var(--bz-accent);
+  color: var(--bz-on-accent);
+}
+
+.other-accounts {
+  display: grid;
+  gap: 8px;
+}
+
+.compact-tile {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 44px;
+  padding: 0.55rem 0.8rem;
+  border: 1px solid var(--bz-border);
+  border-radius: var(--bz-radius-lg);
+  background: var(--bz-bg-raised);
+  text-align: left;
+}
+
+.closed-accounts {
+  margin-top: var(--bz-space-5);
+}
+
+.closed-accounts summary {
+  cursor: pointer;
+  color: var(--bz-text-3);
+}
+
+.accounts-carousel {
+  display: none;
+}
+
+.accounts-focus {
+  display: none;
+}
+
+.accounts-dots {
+  display: none;
+}
+
+.account-tile.is-selected .card-face {
+  outline: 2px solid color-mix(in srgb, var(--card-colour) 70%, #fff);
+  outline-offset: 2px;
+}
+
+.accounts-drawer-backdrop,
+.accounts-sheet-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  border: 0;
+  background: var(--bz-scrim);
+}
+
+.accounts-drawer,
+.accounts-sheet {
+  position: fixed;
+  z-index: 81;
+  display: flex;
+  flex-direction: column;
+  background: var(--bz-bg, #111);
+  color: var(--bz-text);
+  box-shadow: 0 16px 48px color-mix(in srgb, #000 40%, transparent);
+}
+
+.accounts-drawer {
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: min(var(--bz-detail), 100vw);
+}
+
+.accounts-sheet {
+  right: 0;
+  bottom: 0;
+  left: 0;
+  max-height: 96dvh;
+  border-top-left-radius: var(--bz-radius-lg, 16px);
+  border-top-right-radius: var(--bz-radius-lg, 16px);
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+.accounts-sheet-handle {
+  width: 3rem;
+  height: 0.28rem;
+  margin: 0.6rem auto 0;
+  border-radius: 99px;
+  background: var(--bz-border);
+}
+
+.accounts-config-head,
+.accounts-inspector-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 1rem 1.1rem 0.5rem;
+}
+
+.accounts-config-body,
+.accounts-inspector-body {
+  overflow: auto;
+  flex: 1 1 auto;
+  padding: 0 1.1rem 1.25rem;
+}
+
+.accounts-config-footer,
+.accounts-save-dock {
+  display: flex;
+  gap: 0.6rem;
+  justify-content: flex-end;
+  padding: 0.85rem 1.1rem calc(0.85rem + env(safe-area-inset-bottom, 0px));
+  border-top: 1px solid var(--bz-border);
+  background: var(--bz-bg, #111);
+}
+
+.accounts-save-dock {
+  position: sticky;
+  bottom: 0;
+}
+
+.accounts-config-footer .btn,
+.accounts-save-dock .btn,
+.accounts-focus .btn,
+.accounts-notify .btn {
+  min-height: 44px;
+}
+
+.accounts-field {
+  display: grid;
+  gap: 0.35rem;
+  margin-top: 1rem;
+}
+
+.accounts-field input,
+.accounts-field textarea,
+.accounts-option-list button {
+  min-height: 44px;
+  padding: 0.55rem 0.7rem;
+  border: 1px solid var(--bz-border);
+  border-radius: 0.6rem;
+  background: var(--bz-bg-raised);
+  color: inherit;
+  font: inherit;
+  font-size: 16px;
+}
+
+.accounts-option-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.accounts-option-list button[aria-pressed="true"],
+.lead-chip[aria-pressed="true"] {
+  background: var(
+    --bz-accent-subtle,
+    color-mix(in srgb, var(--bz-accent) 18%, transparent)
+  );
+  border-color: var(--bz-accent);
+}
+
+.day-grid {
+  display: grid;
+  grid-template-columns: repeat(7, 36px);
+  gap: 0.3rem;
+  justify-content: start;
+}
+
+.day-grid button {
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border: 1px solid var(--bz-border);
+  border-radius: 0.4rem;
+  background: transparent;
+  color: inherit;
+}
+
+.day-grid button.is-late {
+  border-style: dashed;
+}
+
+.day-grid button[aria-pressed="true"] {
+  background: var(--bz-accent);
+  border-color: var(--bz-accent);
+  color: var(--bz-on-accent);
+}
+
+.lead-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.lead-chip {
+  min-width: 44px;
+  min-height: 36px;
+  border: 1px solid var(--bz-border);
+  border-radius: 99px;
+  background: transparent;
+  color: inherit;
+}
+
+.accounts-warning {
+  display: flex;
+  gap: 0.5rem;
+  margin-top: 0.75rem;
+  color: var(--bz-text-2);
+  font-size: var(--bz-text-sm);
+}
+
+.payments-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) var(--bz-detail);
+  gap: 1.25rem;
+  align-items: start;
+}
+
+.payments-layout.is-empty-inspector {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.payment-group {
+  margin: 0 0 1.25rem;
+  padding: 0;
+  border: 0;
+}
+
+.payment-group h2 {
+  margin: 0 0 0.5rem;
+  color: var(--bz-text-3);
+  font-size: var(--bz-text-xs);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.payment-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  gap: 0.6rem 1rem;
+  align-items: center;
+  width: 100%;
+  min-height: 52px;
+  padding: 0.55rem 0.2rem;
+  border: 0;
+  border-top: 1px solid var(--bz-border);
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.payment-row.is-selected {
+  background: color-mix(in srgb, var(--bz-accent) 10%, transparent);
+}
+
+.upcoming-strip {
+  margin-bottom: var(--bz-space-4);
+}
+
+.upcoming-strip-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin-bottom: 0.6rem;
+}
+
+.upcoming-strip-cells {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  min-height: 0;
+  max-height: 96px;
+  overflow: hidden;
+}
+
+.upcoming-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  min-width: 0;
+  padding: 0.4rem 0.85rem;
+  border-left: 1px solid var(--bz-border);
+}
+
+.upcoming-cell:first-child {
+  padding-left: 0;
+  border-left: 0;
+}
+
+.upcoming-cell-name {
+  overflow: hidden;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.upcoming-phone-rows {
+  display: none;
+}
+
+.upcoming-empty {
+  color: var(--bz-text-2);
+}
+
+.accounts-notify {
+  display: grid;
+  gap: 1rem;
+}
+
+.accounts-notify-banner {
+  padding: 0.85rem 1rem;
+  border-radius: 0.75rem;
+}
+
+.accounts-notify-banner.is-success {
+  background: var(--bz-success-bg);
+}
+
+.accounts-notify-banner.is-danger {
+  background: var(--bz-danger-bg);
+}
+
+.accounts-notify-banner.is-warning {
+  background: var(--bz-warning-bg);
+}
+
+.notify-steps {
+  display: grid;
+  gap: 0.75rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.notify-steps li {
+  display: grid;
+  grid-template-columns: 2rem minmax(0, 1fr);
+  gap: 0.75rem;
+  align-items: start;
+}
+
+.device-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.device-list li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  min-height: 52px;
+  border-top: 1px solid var(--bz-border);
+}
+
+.toast.due-undo-toast {
+  left: 0;
+  right: 0;
+  bottom: calc(3.25rem + env(safe-area-inset-bottom, 0px));
+  z-index: 90;
+  width: max-content;
+  max-width: calc(100vw - 1.5rem);
+  margin-inline: auto;
+  transform: none;
+}
+
+.due-undo-timer {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  height: 2px;
+  background: currentColor;
+  animation: due-undo-timer 10s linear forwards;
+}
+
+@keyframes due-undo-timer {
+  from {
+    width: 100%;
+  }
+  to {
+    width: 0;
+  }
+}
+
+.settings-moved a {
+  font-weight: 600;
+}
+
+@media (max-width: 52rem) {
+  .accounts-grid,
+  .accounts-grid .due-line,
+  .accounts-grid .add-card-tile {
+    display: none;
+  }
+
+  .accounts-carousel {
+    display: flex;
+    gap: 12px;
+    overflow-x: auto;
+    scroll-snap-type: x mandatory;
+    scroll-padding-inline: 28px;
+    scrollbar-width: none;
+  }
+
+  .accounts-carousel::-webkit-scrollbar {
+    display: none;
+  }
+
+  .account-slide {
+    flex: 0 0 calc(100% - 56px);
+    scroll-snap-align: center;
+  }
+
+  .accounts-focus,
+  .accounts-dots {
+    display: block;
+    margin-top: 0.85rem;
+  }
+
+  .accounts-focus {
+    display: grid;
+    gap: 0.55rem;
+    min-height: 8.5rem;
+    transition: opacity 120ms ease;
+  }
+
+  .accounts-focus-actions {
+    display: flex;
+    gap: 0.5rem;
+  }
+
+  .accounts-focus-actions .btn {
+    flex: 1;
+  }
+
+  .accounts-dots {
+    display: flex;
+    justify-content: center;
+    gap: 0.15rem;
+  }
+
+  .accounts-dots button {
+    display: grid;
+    place-items: center;
+    width: 44px;
+    height: 44px;
+    padding: 0;
+    border: 0;
+    background: transparent;
+  }
+
+  .accounts-dots button span {
+    width: 6px;
+    height: 6px;
+    border-radius: 99px;
+    background: var(--bz-text-3);
+  }
+
+  .accounts-dots button[aria-current="true"] span {
+    width: 18px;
+    background: var(--bz-text);
+  }
+
+  .accounts-index {
+    color: var(--bz-text-3);
+    font-family: var(--bz-mono);
+    text-align: center;
+  }
+
+  .accounts-drawer {
+    display: none;
+  }
+
+  .payments-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .accounts-inspector-desktop {
+    display: none;
+  }
+
+  .upcoming-strip-cells {
+    display: none;
+  }
+
+  .upcoming-phone-rows {
+    display: grid;
+    gap: 0.2rem;
+  }
+
+  .upcoming-phone-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    gap: 0.6rem;
+    align-items: center;
+    min-height: 52px;
+    padding: 0.2rem 0;
+    border-top: 1px solid var(--bz-border);
+  }
+
+  .mark-paid-round {
+    width: 40px;
+    height: 40px;
+    padding: 0;
+    border-radius: 99px;
+  }
+}
+
+@media (min-width: 52.01rem) {
+  .accounts-sheet,
+  .accounts-sheet-backdrop {
+    display: none;
+  }
+}
+
+.payment-main,
+.upcoming-cell-name,
+.upcoming-phone-main,
+.upcoming-phone-row > button {
+  appearance: none;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.accounts-field,
+fieldset.accounts-field {
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+fieldset.accounts-field > legend {
+  margin-bottom: 0.35rem;
+  color: var(--bz-text-2);
+  font-size: var(--bz-text-sm);
+  padding: 0;
+}
+
+.upcoming-strip {
+  padding: var(--bz-space-4);
+  border: 1px solid var(--bz-border);
+  border-radius: var(--bz-radius-card);
+  background: var(--bz-bg-raised);
+}
+
+.accounts-sheet,
+.accounts-drawer {
+  overscroll-behavior: contain;
+}
+
+.day-grid button,
+.lead-chip,
+.mark-paid-round {
+  min-width: 44px;
+  min-height: 44px;
+}
+
+.accounts-option-list button:hover,
+.lead-chip:hover,
+.mark-paid:not(.is-urgent):hover,
+.payment-main:hover,
+.upcoming-cell-name:hover,
+.swatch:hover,
+.segmented button:hover {
+  background: var(--bz-bg-hover);
+}
+
+.accounts-option-list button:active,
+.lead-chip:active,
+.mark-paid:not(.is-urgent):active,
+.swatch:active,
+.segmented button:active {
+  background: var(--bz-bg-active);
+  transform: scale(var(--bz-press));
+}
+
+.segmented {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0;
+  border: 1px solid var(--bz-border);
+  border-radius: var(--bz-radius-control);
+  overflow: hidden;
+}
+
+.segmented button {
+  flex: 1 1 auto;
+  min-height: 44px;
+  padding: 0 0.7rem;
+  border: 0;
+  border-right: 1px solid var(--bz-border);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+}
+
+.segmented button:last-child {
+  border-right: 0;
+}
+
+.segmented button[aria-pressed="true"],
+.swatch[aria-pressed="true"] {
+  background: var(--bz-bg-active);
+  color: var(--bz-text);
+}
+
+.swatch-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.swatch {
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 2px solid var(--bz-border);
+  border-radius: 50%;
+  background: var(--card-face-fill, var(--bz-bg-raised));
+  cursor: pointer;
+}
+
+.swatch[aria-pressed="true"] {
+  border-color: var(--bz-text);
+}
+
+.payment-row.is-selected {
+  background: var(--bz-bg-active);
+  box-shadow: inset 2px 0 0 var(--bz-text);
+}
+
+.accounts-config-preview {
+  margin-bottom: var(--bz-space-4);
+}
+
+.field-error {
+  margin: 0.25rem 0 0;
+  color: var(--bz-danger);
+  font-size: var(--bz-text-sm);
+}
+
+.discard-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
+}
+
+.accounts-config-close {
+  flex: none;
+  min-width: 44px;
+  min-height: 44px;
+}
+
+/* Urgent Mark paid is accent-filled: lighten, never swap to the grey hover fill
+ * (grey fill under #0a0a0a text fails contrast). */
+.mark-paid.is-urgent:hover {
+  filter: brightness(1.08);
+}
+
+.mark-paid.is-urgent:active {
+  filter: brightness(0.94);
+  transform: scale(var(--bz-press));
+}
+
+.mark-paid {
+  min-height: 44px;
+  padding: 0 12px;
+}
+
+.mark-paid-check,
+.mark-slot,
+.source-sep {
+  display: none;
+}
+
+.mark-paid-label {
+  white-space: nowrap;
+}
+
+.payment-main {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.15rem 0.35rem;
+  min-width: 0;
+}
+
+.payment-name {
+  min-width: 0;
+}
+
+.payment-amount {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 0.1rem;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.accounts-config-error {
+  flex: 1 1 100%;
+  margin: 0;
+  text-align: left;
+}
+
+.accounts-config-footer,
+.accounts-save-dock {
+  flex-wrap: wrap;
+}
+
+.accounts-inspector-body dd {
+  margin-left: 0;
+}
+
+.device-list .btn {
+  min-height: 44px;
+}
+
+.device-confirm {
+  flex-wrap: wrap;
+}
+
+.device-confirm p {
+  flex: 1 1 14rem;
+  margin: 0;
+}
+
+.device-confirm-actions {
+  display: flex;
+  gap: 0.5rem;
+}
+
+.btn.btn-danger {
+  border-color: var(--bz-danger);
+  background: transparent;
+  color: var(--bz-danger);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .device-confirm .btn.btn-danger:hover {
+    background: var(--bz-danger);
+    color: var(--bz-on-accent);
+  }
+}
+
+.filter-chip {
+  max-width: min(70vw, 220px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (max-width: 52rem) {
+  .payment-filters {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    padding: 2px;
+    scrollbar-width: none;
+  }
+
+  .payment-filters .filter-chip {
+    flex: none;
+    min-height: 44px;
+  }
+
+  .payment-row {
+    grid-template-columns: minmax(0, 1fr) auto 44px;
+    gap: 0.2rem 0.6rem;
+  }
+
+  .payment-main {
+    display: grid;
+    gap: 0.1rem;
+  }
+
+  .payment-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .payment-row .due-line-status,
+  .upcoming-phone-row .due-line-status {
+    min-width: 0;
+    flex-wrap: nowrap;
+    white-space: nowrap;
+  }
+
+  .due-line-status .status-dot {
+    flex: none;
+  }
+
+  .mark-slot {
+    display: block;
+    width: 44px;
+  }
+
+  .payment-row .mark-paid {
+    width: 44px;
+    height: 44px;
+    min-width: 44px;
+    padding: 0;
+    border-radius: 99px;
+  }
+
+  .payment-row .mark-paid-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+  }
+
+  .payment-row .mark-paid-check {
+    display: inline;
+  }
+
+  .upcoming-phone-row {
+    grid-template-columns: minmax(0, 1fr) auto 44px;
+  }
+
+  .upcoming-phone-main {
+    display: grid;
+    gap: 0.1rem;
+    min-width: 0;
+  }
+
+  .upcoming-phone-main .upcoming-cell-name {
+    display: block;
+  }
+
+  .upcoming-phone-main .due-line-status {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .mark-paid-round {
+    width: 44px;
+    height: 44px;
+  }
+}
+
+.accounts-field select.select {
+  min-height: 44px;
+  color: inherit;
+  font: inherit;
+  font-size: 16px;
+}
+
+@media (max-width: 52rem) {
+  .payment-main,
+  .upcoming-phone-main {
+    overflow: hidden;
+  }
+
+  .payment-main > *,
+  .upcoming-phone-main > * {
+    min-width: 0;
+  }
+
+  .payment-row .due-line-status > span:nth-child(2),
+  .upcoming-phone-row .due-line-status > span:nth-child(2) {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .payment-row .due-line-meta,
+  .upcoming-phone-row .due-line-meta {
+    flex: none;
+  }
+
+  .mark-paid-round {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0;
+    border-radius: 99px;
+  }
+}
+
+.accounts-issuer-readout {
+  margin: 0;
+  min-height: 44px;
+  padding: 0.55rem 0;
+  color: var(--bz-text);
+}
+
+.filter-chip {
+  overflow: hidden;
+}
+
+.filter-chip-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (max-width: 52rem) {
+  .accounts-toolbar .filters .chip {
+    min-height: 44px;
+  }
+}

@@ -2906,6 +2906,10 @@ button.coverage-chip {
     max-width: min(9.75rem, 100%);
   }
 
+  .cat-admin-name .cat-chip {
+    max-width: 100%;
+  }
+
   .tx-row .cat-chip {
     max-width: 9.75rem;
   }
@@ -3166,7 +3170,9 @@ button.coverage-chip {
 
   /* Dock height excludes the safe area; the inset is added once below. */
   body:has(.merchant-save-dock) [data-agentation-toolbar],
-  body:has(.merchant-save-dock) .dev-fixture-switch {
+  body:has(.merchant-save-dock) .dev-fixture-switch,
+  body:has(.accounts-save-dock) [data-agentation-toolbar],
+  body:has(.accounts-save-dock) .dev-fixture-switch {
     bottom: calc(
       var(--merchant-save-dock-height) + 12px + env(safe-area-inset-bottom, 0px)
     );
@@ -3780,7 +3786,7 @@ button.coverage-chip {
   position: absolute;
   inset: 0;
   border: 0;
-  background: color-mix(in srgb, #0a0a0a 72%, transparent);
+  background: var(--bz-scrim);
 }
 
 .cat-picker-option.is-back {
@@ -3912,10 +3918,6 @@ button.coverage-chip {
   border: 0;
   background: transparent;
   cursor: pointer;
-}
-
-.cat-admin-name .cat-chip {
-  max-width: 100%;
 }
 
 .cat-admin-meta {

@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 
 import type { Category, Transaction } from "../api";
+import { useBackgroundInert } from "../hooks/useBackgroundInert";
 import { useDialogFocus } from "../hooks/useDialogFocus";
 import { useOverlayMedia } from "../hooks/useOverlayMedia";
 import {
@@ -80,7 +82,8 @@ function ModalDrawer({
 }) {
   const ref = useRef<HTMLElement>(null);
   useDialogFocus(ref);
-  return (
+  useBackgroundInert(true);
+  return createPortal(
     <>
       <button
         className="drawer-backdrop open"
@@ -99,7 +102,8 @@ function ModalDrawer({
       >
         {children}
       </aside>
-    </>
+    </>,
+    document.body,
   );
 }
 

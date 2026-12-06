@@ -15,25 +15,23 @@ import type {
 import type { CategoryPatch } from "../components/settings/CategoriesPanel";
 import { StatementCoveragePanel } from "../components/StatementCoveragePanel";
 import { MerchantRulesList } from "../components/MerchantRulesList";
-import { AccountsPanel } from "../components/settings/AccountsPanel";
 import { CategoriesPanel } from "../components/settings/CategoriesPanel";
+import { NotificationsPanel } from "../components/settings/NotificationsPanel";
 import { SourcesPanel } from "../components/settings/SourcesPanel";
 import { TokensPanel } from "../components/settings/TokensPanel";
 import { Button } from "../components/ui/Button";
 import { useEntrance } from "../hooks/useEntrance";
 
-type SettingsModal = "account" | "alias" | "category" | "token";
+type SettingsModal = "alias" | "category" | "token";
 
 export function SettingsPage({
   identity,
   accounts,
-  adapters,
   categories,
   tokens,
   issuedToken,
   coverage,
   saving,
-  onCreateAccount,
   onAddAlias,
   transactions = [],
   month,
@@ -44,6 +42,11 @@ export function SettingsPage({
   onRevokeToken,
   onDismissIssuedToken,
   onOpenAccountImports,
+  onOpenAccounts,
+  section = "",
+  fixture = false,
+  narrow = false,
+  onNotice,
   merchantRules = [],
   onRemoveMerchantRule,
 }: {
@@ -67,10 +70,21 @@ export function SettingsPage({
   onRevokeToken: (tokenId: string) => Promise<void>;
   onDismissIssuedToken: () => void;
   onOpenAccountImports: (accountId: string) => void;
+  onOpenAccounts: () => void;
+  section?: "" | "notifications";
+  fixture?: boolean;
+  narrow?: boolean;
+  onNotice?: (message: string, undo?: () => void) => void;
   merchantRules?: MerchantRule[];
   onRemoveMerchantRule?: (normalizedKey: string) => void;
 }) {
   const fresh = useEntrance("settings");
+  const notificationsRef = useRef<HTMLElement | null>(null);
+  useEffect(() => {
+    if (section === "notifications") {
+      notificationsRef.current?.scrollIntoView({ block: "start" });
+    }
+  }, [section]);
   const [modal, setModal] = useState<SettingsModal | null>(null);
   const inboxReady = accounts.filter(
     (account) => account.kind !== "paylah" && account.inbox_ready,
@@ -110,22 +124,25 @@ export function SettingsPage({
       </section>
 
       <div className="settings-grid">
-        <SettingsSection
-          title="Financial Accounts"
-          count={accounts.length}
-          action="Add account"
-          onAction={() => {
-            setModal("account");
-          }}
-        >
-          <AccountsPanel
-            accounts={accounts}
-            adapters={adapters}
-            saving={saving === "account"}
-            onCreateAccount={onCreateAccount}
-            mode="list"
-          />
-        </SettingsSection>
+        <section className="card settings-section settings-moved">
+          <div className="settings-section-head">
+            <div>
+              <h2>Accounts</h2>
+              <span className="muted">
+                Cards and payment due dates live on Accounts.
+              </span>
+            </div>
+          </div>
+          <p>
+            <button
+              className="text-link"
+              type="button"
+              onClick={onOpenAccounts}
+            >
+              Go to Accounts →
+            </button>
+          </p>
+        </section>
 
         <SettingsSection
           title="Wallet aliases"
@@ -145,6 +162,25 @@ export function SettingsPage({
             mode="list"
           />
         </SettingsSection>
+
+        <section
+          className="card settings-section"
+          aria-label="Notifications"
+          ref={(node) => {
+            notificationsRef.current = node;
+          }}
+        >
+          <div className="settings-section-head">
+            <div>
+              <h2>Notifications</h2>
+            </div>
+          </div>
+          <NotificationsPanel
+            fixture={fixture}
+            narrow={narrow}
+            onNotice={onNotice ?? (() => {})}
+          />
+        </section>
 
         <SettingsSection
           title="Categories"
@@ -217,18 +253,6 @@ export function SettingsPage({
             setModal(null);
           }}
         >
-          {modal === "account" ? (
-            <AccountsPanel
-              accounts={accounts}
-              adapters={adapters}
-              saving={saving === "account"}
-              onCreateAccount={async (input) => {
-                await onCreateAccount(input);
-                setModal(null);
-              }}
-              mode="form"
-            />
-          ) : null}
           {modal === "alias" ? (
             <SourcesPanel
               accounts={accounts}
@@ -363,9 +387,6 @@ function SettingsDialog({
 }
 
 function modalTitle(modal: SettingsModal): string {
-  if (modal === "account") {
-    return "Add Financial Account";
-  }
   if (modal === "alias") {
     return "Map Wallet card";
   }

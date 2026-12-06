@@ -5,6 +5,7 @@ import {
   createCategory,
   createFinancialAccount,
   createWalletAlias,
+  patchFinancialAccount,
   decideReview,
   dismissFailedImports,
   dismissImport,
@@ -36,7 +37,11 @@ import {
   type TransactionPage,
 } from "../api";
 import { useFixtureMode, type FixtureMode } from "../dev/fixtureMode";
-import { messageFor } from "../lib/labels";
+import { defaultCardPayment } from "../lib/cardDue";
+import { messageFor, saveErrorMessage } from "../lib/labels";
+
+export type UpdateAccountResult =
+  { ok: true; account: FinancialAccount } | { ok: false; error: string };
 
 export type WorkspaceSnapshot = {
   identity: OwnerIdentity | null;
@@ -269,10 +274,12 @@ export function useWorkspace() {
     }
   }
 
-  async function addAccount(input: CreateFinancialAccountInput): Promise<void> {
+  async function addAccount(
+    input: CreateFinancialAccountInput,
+  ): Promise<FinancialAccount | null> {
     if (import.meta.env.DEV && fixtureMode !== null) {
       setError("Example data stays in the browser. Nothing was written.");
-      return;
+      return null;
     }
     setSaving("account");
     setError(null);
@@ -282,8 +289,10 @@ export function useWorkspace() {
         ...current,
         accounts: [...current.accounts, account],
       }));
+      return account;
     } catch (requestError) {
       setError(messageFor(requestError));
+      throw requestError;
     } finally {
       setSaving(null);
     }
@@ -311,6 +320,65 @@ export function useWorkspace() {
       }));
     } catch (requestError) {
       setError(messageFor(requestError));
+    } finally {
+      setSaving(null);
+    }
+  }
+
+  async function updateAccount(
+    accountId: string,
+    patch: {
+      display_name?: string;
+      active?: boolean;
+      statement_account_identifier?: string;
+      card_payment?: Partial<import("../api").CardPaymentConfig> | null;
+    },
+  ): Promise<UpdateAccountResult> {
+    if (import.meta.env.DEV && fixtureMode !== null) {
+      let updated: FinancialAccount | null = null;
+      setWorkspace((current) => ({
+        ...current,
+        accounts: current.accounts.map((account) => {
+          if (account.id !== accountId) {
+            return account;
+          }
+          const next: FinancialAccount = {
+            ...account,
+            display_name: patch.display_name ?? account.display_name,
+            active: patch.active ?? account.active,
+            card_payment:
+              patch.card_payment === undefined
+                ? (account.card_payment ?? null)
+                : patch.card_payment === null
+                  ? null
+                  : {
+                      ...(account.card_payment ?? defaultCardPayment()),
+                      ...patch.card_payment,
+                      next_due: account.card_payment?.next_due ?? [],
+                    },
+          };
+          updated = next;
+          return next;
+        }),
+      }));
+      return updated === null
+        ? { ok: false, error: "That card is no longer here." }
+        : { ok: true, account: updated };
+    }
+    setSaving(accountId);
+    setError(null);
+    try {
+      const account = await patchFinancialAccount(accountId, patch);
+      setWorkspace((current) => ({
+        ...current,
+        accounts: current.accounts.map((item) =>
+          item.id === account.id ? account : item,
+        ),
+      }));
+      return { ok: true, account };
+    } catch (requestError) {
+      // The drawer shows this; don't also raise the page-top banner behind the scrim.
+      return { ok: false, error: saveErrorMessage(requestError) };
     } finally {
       setSaving(null);
     }
@@ -556,6 +624,7 @@ export function useWorkspace() {
     resolveReview,
     addAccount,
     addWalletAlias,
+    updateAccount,
     addCategory,
     reviseCategory,
     addToken,

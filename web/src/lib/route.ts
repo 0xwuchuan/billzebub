@@ -4,6 +4,7 @@ export type RoutePage =
   | "review"
   | "transactions"
   | "recurrings"
+  | "accounts"
   | "imports"
   | "onboarding"
   | "settings";
@@ -14,6 +15,10 @@ export type ConfirmationFilter = "" | "confirmed" | "provisional" | "review";
 
 export type RecurringTab = "" | "proposed" | "active";
 
+export type AccountsTab = "" | "cards" | "payments";
+
+export type SettingsSection = "" | "notifications";
+
 export type Route = {
   page: RoutePage;
   reviewFilter: ReviewFilter;
@@ -22,6 +27,9 @@ export type Route = {
   importId: string | null;
   accountId: string | null;
   recurringTab: RecurringTab;
+  accountsTab: AccountsTab;
+  paymentDueId: string | null;
+  settingsSection: SettingsSection;
 };
 
 export const emptyRoute = {
@@ -31,6 +39,9 @@ export const emptyRoute = {
   importId: null,
   accountId: null,
   recurringTab: "" as const,
+  accountsTab: "" as const,
+  paymentDueId: null,
+  settingsSection: "" as const,
 };
 
 export function defaultRoute(onboarded: boolean): Route {
@@ -57,30 +68,43 @@ export function parseHash(hash: string, onboarded: boolean): Route {
     };
   }
   if (page === "settings") {
-    return { page: "settings", ...emptyRoute };
+    return {
+      page: "settings",
+      ...emptyRoute,
+      settingsSection: rest === "notifications" ? "notifications" : "",
+    };
+  }
+  if (page === "accounts") {
+    const parts = rest.split("/").filter((part) => part !== "");
+    if (parts[0] === "payments") {
+      return {
+        page: "accounts",
+        ...emptyRoute,
+        accountsTab: "payments",
+        paymentDueId: parts[1] ?? null,
+      };
+    }
+    return {
+      page: "accounts",
+      ...emptyRoute,
+      accountsTab: parts[0] === "cards" ? "cards" : "",
+    };
   }
   if (page === "review") {
     const reviewFilter =
       rest === "blocking" || rest === "attention" ? rest : "";
     return {
       page: "review",
+      ...emptyRoute,
       reviewFilter,
-      confirmation: "",
-      drawerId: null,
-      importId: null,
-      accountId: null,
-      recurringTab: "",
     };
   }
   if (page === "imports") {
     return {
       page: "imports",
-      reviewFilter: "",
-      confirmation: "",
-      drawerId: null,
+      ...emptyRoute,
       importId: rest === "" ? null : rest,
       accountId,
-      recurringTab: "",
     };
   }
   if (page === "recurrings") {
@@ -96,12 +120,8 @@ export function parseHash(hash: string, onboarded: boolean): Route {
       const drawerId = rest.slice("open/".length);
       return {
         page: "transactions",
-        reviewFilter: "",
-        confirmation: "",
+        ...emptyRoute,
         drawerId: drawerId === "" ? null : drawerId,
-        importId: null,
-        accountId: null,
-        recurringTab: "",
       };
     }
     const confirmation =
@@ -110,12 +130,8 @@ export function parseHash(hash: string, onboarded: boolean): Route {
         : "";
     return {
       page: "transactions",
-      reviewFilter: "",
+      ...emptyRoute,
       confirmation,
-      drawerId: null,
-      importId: null,
-      accountId: null,
-      recurringTab: "",
     };
   }
   if (page === "overview") {
@@ -132,7 +148,17 @@ export function hashFor(route: Route): string {
     return "#/onboarding";
   }
   if (route.page === "settings") {
-    return "#/settings";
+    return route.settingsSection === "notifications"
+      ? "#/settings/notifications"
+      : "#/settings";
+  }
+  if (route.page === "accounts") {
+    if (route.accountsTab === "payments") {
+      return route.paymentDueId === null
+        ? "#/accounts/payments"
+        : `#/accounts/payments/${route.paymentDueId}`;
+    }
+    return "#/accounts";
   }
   if (route.page === "review") {
     return route.reviewFilter === ""
@@ -177,6 +203,9 @@ export function titleFor(page: RoutePage): string {
   }
   if (page === "recurrings") {
     return "Recurrings";
+  }
+  if (page === "accounts") {
+    return "Accounts";
   }
   if (page === "spending") {
     return "Spending";

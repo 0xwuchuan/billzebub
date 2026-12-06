@@ -172,3 +172,22 @@ export function PlusIcon() {
     </svg>
   );
 }
+
+export function AccountsIcon() {
+  return (
+    <svg
+      width="16"
+      height="16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.6"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      viewBox="0 0 16 16"
+      aria-hidden="true"
+    >
+      <rect x="2.5" y="4.25" width="11" height="7.5" rx="1.2" />
+      <path d="M4.75 8.25h6.5M4.75 6.4h3.5" />
+    </svg>
+  );
+}

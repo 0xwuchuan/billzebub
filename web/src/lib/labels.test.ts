@@ -6,8 +6,13 @@ import {
   categoryColor,
   dateGroupLabel,
   formatOwnerCardLabel,
+  issuerLabel,
+  removeDeviceCopy,
+  SAVE_ERROR_COPY,
+  saveErrorMessage,
   shortMonthLabel,
 } from "./labels";
+import { ApiError } from "../api";
 
 describe("formatOwnerCardLabel", () => {
   it("shows card names without bullet-masking", () => {
@@ -70,5 +75,37 @@ describe("dateGroupLabel", () => {
     expect(dateGroupLabel("2026-01-12", today)).toBe("Today");
     expect(dateGroupLabel("2026-01-11", today)).toBe("Yesterday");
     expect(dateGroupLabel("2026-01-10", today)).toBe("Saturday, January 10");
+  });
+});
+
+describe("issuer and save/remove copy", () => {
+  it("labels issuers with bank acronyms kept short", () => {
+    expect(issuerLabel("citi")).toBe("Citi");
+    expect(issuerLabel("dbs")).toBe("DBS");
+    expect(issuerLabel("uob")).toBe("UOB");
+    expect(issuerLabel("ocbc")).toBe("OCBC");
+    expect(issuerLabel("example")).toBe("Example");
+  });
+
+  it("keeps field-specific save errors and rewrites generic 400 titles", () => {
+    expect(saveErrorMessage(new ApiError("Invalid request"))).toBe(
+      SAVE_ERROR_COPY,
+    );
+    expect(saveErrorMessage(new Error("due_day_of_month must be 1-31"))).toBe(
+      "due_day_of_month must be 1-31",
+    );
+  });
+
+  it("names the device in the remove confirm, and keeps This iPhone for this device", () => {
+    const added = { name: "iPhone", created_at: "2026-08-18T09:11:00+08:00" };
+    expect(removeDeviceCopy(added, true)).toBe(
+      "Remove this iPhone? It will stop getting reminders.",
+    );
+    expect(removeDeviceCopy(added, false)).toBe(
+      "Remove iPhone added 18 Aug? It will stop getting reminders.",
+    );
+    expect(
+      removeDeviceCopy({ name: "iPad", created_at: added.created_at }, false),
+    ).toBe("Remove this iPad? It will stop getting reminders.");
   });
 });

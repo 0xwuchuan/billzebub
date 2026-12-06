@@ -80,6 +80,29 @@ describe("dark-only token contract", () => {
     expect(deltaE76("#000000", "#ffffff")).toBeCloseTo(100, 0);
     expect(deltaE76("#3fb868", "#3fb868")).toBe(0);
   });
+  it("keeps every card-face text at least 4.5:1 against the 46% hue mix", () => {
+    const text = value("text") ?? "";
+    const raised = value("bg-raised") ?? "";
+    const hues: [string, string][] = [
+      ...[
+        ...tokens.matchAll(
+          /--bz-hue-(blue|purple|magenta|orange|green|yellow):\s*(#[\da-f]{6})/g,
+        ),
+      ].map((match) => [match[1] ?? "", match[2] ?? ""] as [string, string]),
+      ["graphite", value("chart-2") ?? ""],
+    ];
+    expect(hues).toHaveLength(7);
+    const failures: string[] = [];
+    for (const [name, hue] of hues) {
+      const fill = mixSrgb(hue, 0.46, raised);
+      const ratio = contrastRatio(text, fill);
+      if (ratio < 4.5) {
+        failures.push(`${name} ${hue} on ${fill}: ${ratio.toFixed(2)}`);
+      }
+    }
+    expect(failures).toEqual([]);
+  });
+
   it("keeps the type and geometry contracts", () => {
     expect(value("font")).toContain("Geist Variable");
     expect(value("mono")).toContain("Geist Mono Variable");
@@ -108,4 +131,39 @@ function lab(hex: string): [number, number, number] {
   const f = (t: number) =>
     t > 216 / 24389 ? Math.cbrt(t) : (841 / 108) * t + 4 / 29;
   return [116 * f(y) - 16, 500 * (f(x) - f(y)), 200 * (f(y) - f(z))];
+}
+
+function hexRgb(hex: string): [number, number, number] {
+  return [
+    parseInt(hex.slice(1, 3), 16),
+    parseInt(hex.slice(3, 5), 16),
+    parseInt(hex.slice(5, 7), 16),
+  ];
+}
+
+function mixSrgb(hue: string, amount: number, base: string): string {
+  const [hr, hg, hb] = hexRgb(hue);
+  const [br, bg, bb] = hexRgb(base);
+  const mix = (h: number, b: number) =>
+    Math.round(h * amount + b * (1 - amount));
+  const toHex = (n: number) => n.toString(16).padStart(2, "0");
+  return `#${toHex(mix(hr, br))}${toHex(mix(hg, bg))}${toHex(mix(hb, bb))}`;
+}
+
+function channel(value: number): number {
+  const c = value / 255;
+  return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+}
+
+function relativeLuminance(hex: string): number {
+  const [r, g, b] = hexRgb(hex);
+  return 0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b);
+}
+
+function contrastRatio(a: string, b: string): number {
+  const first = relativeLuminance(a);
+  const second = relativeLuminance(b);
+  const lighter = Math.max(first, second);
+  const darker = Math.min(first, second);
+  return (lighter + 0.05) / (darker + 0.05);
 }

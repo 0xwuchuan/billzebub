@@ -193,7 +193,7 @@ def send_test_notification(
     *,
     clock: Callable[[], datetime] = lambda: datetime.now(UTC),
 ) -> str:
-    """Return 'sent', or a stable error token: missing, disabled, unconfigured, failed."""
+    """Return 'sent', or a stable error token: missing, disabled, gone, unconfigured, failed."""
     if not sender.enabled:
         return "unconfigured"
     subscription = session.get(PushSubscription, subscription_id)
@@ -203,7 +203,10 @@ def send_test_notification(
         return "disabled"
     try:
         sender.send(subscription, test_notification_payload())
-    except PushDeliveryError:
+    except PushDeliveryError as error:
+        if error.status_code in {404, 410}:
+            subscription.disabled_at = clock()
+            return "gone"
         return "failed"
     subscription.last_success_at = clock()
     return "sent"

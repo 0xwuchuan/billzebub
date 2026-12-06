@@ -1,15 +1,29 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
-import type { Review, Transaction } from "./api";
+import type {
+  CardPaymentConfig,
+  FinancialAccount,
+  Review,
+  Transaction,
+} from "./api";
+import { DueUndoToast } from "./components/accounts/DueUndoToast";
 import { AppShell } from "./components/AppShell";
 import { TransactionDrawer } from "./components/TransactionDrawer";
+import { accountsForShot, readCardDueShot } from "./dev/cardDueFixture";
 import { DemoDataChrome } from "./dev/DemoDataChrome";
 import { useFixtureMode } from "./dev/fixtureMode";
+import { useNarrow } from "./hooks/useNarrow";
+import {
+  usePaymentDues,
+  UNDO_MS,
+  type DueNotice,
+} from "./hooks/usePaymentDues";
 import { useRecurrings } from "./hooks/useRecurrings";
 import { useRoute } from "./hooks/useRoute";
 import { useSetup } from "./hooks/useSetup";
 import { useMerchantReview } from "./hooks/useMerchantReview";
 import { useWorkspace } from "./hooks/useWorkspace";
+import { previewNextDue } from "./lib/cardDue";
 import { isoDate, monthYearLabel } from "./lib/labels";
 import {
   emptyRoute,
@@ -18,6 +32,8 @@ import {
   type Route,
 } from "./lib/route";
 import { gatesMet } from "./lib/setup";
+import { draftToCreateInput } from "./lib/accountsDraft";
+import { AccountsPage } from "./pages/AccountsPage";
 import { ImportsPage } from "./pages/ImportsPage";
 import { OnboardingPage } from "./pages/OnboardingPage";
 import { OverviewPage } from "./pages/OverviewPage";
@@ -29,6 +45,10 @@ import { TransactionsPage } from "./pages/TransactionsPage";
 
 export function App() {
   const workspace = useWorkspace();
+  const createdPending = useRef<{
+    key: string;
+    account: FinancialAccount;
+  } | null>(null);
   const fixtureMode = useFixtureMode();
   const merchant = useMerchantReview({
     reviews: workspace.workspace.reviews,
@@ -61,7 +81,16 @@ export function App() {
   const [listAccount, setListAccount] = useState("");
   const [reviewSelection, setReviewSelection] = useState(fixtureMatchSelection);
   const [toast, setToast] = useState("");
+  const [dueNotice, setDueNotice] = useState<DueNotice | null>(null);
   const today = useMemo(() => new Date(), []);
+  const narrow = useNarrow();
+  const payments = usePaymentDues(setDueNotice);
+  const fixtureOnAccounts = import.meta.env.DEV && fixtureMode !== null;
+  const shot = readCardDueShot();
+  const paymentAccounts = fixtureOnAccounts
+    ? accountsForShot(fixtureMode === "empty" ? "empty-accounts" : shot)
+    : workspace.workspace.accounts;
+  const paymentDues = payments.dues;
 
   useEffect(() => {
     if (toast === "") {
@@ -74,6 +103,21 @@ export function App() {
       window.clearTimeout(timer);
     };
   }, [toast]);
+
+  useEffect(() => {
+    if (dueNotice === null) {
+      return;
+    }
+    const timer = window.setTimeout(
+      () => {
+        setDueNotice(null);
+      },
+      dueNotice.undo === undefined ? 1600 : UNDO_MS,
+    );
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [dueNotice]);
 
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
@@ -119,6 +163,9 @@ export function App() {
       importId: null,
       accountId: null,
       recurringTab: "",
+      accountsTab: "",
+      paymentDueId: null,
+      settingsSection: "",
     });
   }
 
@@ -131,6 +178,9 @@ export function App() {
       importId: null,
       accountId: null,
       recurringTab: "",
+      accountsTab: "",
+      paymentDueId: null,
+      settingsSection: "",
     });
   }
 
@@ -143,6 +193,9 @@ export function App() {
       importId: null,
       accountId: null,
       recurringTab: "",
+      accountsTab: "",
+      paymentDueId: null,
+      settingsSection: "",
     });
   }
 
@@ -155,6 +208,9 @@ export function App() {
       importId: id,
       accountId: route.accountId,
       recurringTab: "",
+      accountsTab: "",
+      paymentDueId: null,
+      settingsSection: "",
     });
   }
 
@@ -163,6 +219,9 @@ export function App() {
       page: "recurrings",
       ...emptyRoute,
       recurringTab: tab,
+      accountsTab: "",
+      paymentDueId: null,
+      settingsSection: "",
     });
   }
 
@@ -220,7 +279,9 @@ export function App() {
         transactionCount={workspace.workspace.transactions.items.length}
         reviewCount={workspace.workspace.reviews.length}
         blockingCount={blockingCount}
-        onCreateAccount={workspace.addAccount}
+        onCreateAccount={async (input) => {
+          await workspace.addAccount(input);
+        }}
         onAddAlias={workspace.addWalletAlias}
         onCreateCategory={workspace.addCategory}
         onIssueToken={workspace.addToken}
@@ -311,6 +372,9 @@ export function App() {
                 importId: null,
                 accountId: null,
                 recurringTab: "",
+                accountsTab: "",
+                paymentDueId: null,
+                settingsSection: "",
               });
             }}
             summary={recurrings.summary}
@@ -319,6 +383,26 @@ export function App() {
               openRecurrings(
                 recurrings.proposed.length > 0 ? "proposed" : "active",
               );
+            }}
+            accounts={paymentAccounts}
+            dues={fixtureOnAccounts ? paymentDues : payments.dues}
+            onOpenPayments={(dueId) => {
+              go({
+                page: "accounts",
+                ...emptyRoute,
+                accountsTab: "payments",
+                paymentDueId: dueId ?? null,
+              });
+            }}
+            onOpenAccounts={() => {
+              go({ page: "accounts", ...emptyRoute });
+            }}
+            onMarkPaid={(id) => {
+              const due = payments.dues.find((item) => item.id === id);
+              const account = paymentAccounts.find(
+                (item) => item.id === due?.financial_account_id,
+              );
+              void payments.markPaid(id, undefined, account?.display_name);
             }}
           />
         ) : null}
@@ -343,6 +427,9 @@ export function App() {
                 importId: null,
                 accountId: null,
                 recurringTab: "",
+                accountsTab: "",
+                paymentDueId: null,
+                settingsSection: "",
               });
             }}
           />
@@ -487,6 +574,9 @@ export function App() {
                 importId: null,
                 accountId: null,
                 recurringTab: "",
+                accountsTab: "",
+                paymentDueId: null,
+                settingsSection: "",
               });
             }}
             onCategory={(value) => {
@@ -527,6 +617,195 @@ export function App() {
             }
           />
         ) : null}
+        {route.page === "accounts" ? (
+          <AccountsPage
+            accounts={paymentAccounts}
+            adapters={workspace.workspace.adapters}
+            dues={fixtureOnAccounts ? paymentDues : payments.dues}
+            today={today}
+            tab={route.accountsTab}
+            paymentDueId={route.paymentDueId}
+            narrow={narrow}
+            subscribed={false}
+            saving={workspace.saving === "account"}
+            missingPayment={
+              route.paymentDueId !== null &&
+              !(fixtureOnAccounts ? paymentDues : payments.dues).some(
+                (due) => due.id === route.paymentDueId,
+              )
+            }
+            onTab={(tab) => {
+              go({
+                page: "accounts",
+                ...emptyRoute,
+                accountsTab: tab,
+              });
+            }}
+            onOpenPayment={(id) => {
+              go({
+                page: "accounts",
+                ...emptyRoute,
+                accountsTab: "payments",
+                paymentDueId: id,
+              });
+            }}
+            onClosePayment={() => {
+              go({
+                page: "accounts",
+                ...emptyRoute,
+                accountsTab: "payments",
+              });
+            }}
+            onOpenNotifications={() => {
+              go({
+                page: "settings",
+                ...emptyRoute,
+                settingsSection: "notifications",
+              });
+            }}
+            onOpenWalletAliases={() => {
+              go({ page: "settings", ...emptyRoute });
+            }}
+            onMarkPaid={(id, amount) => {
+              const due = payments.dues.find((item) => item.id === id);
+              const account = paymentAccounts.find(
+                (item) => item.id === due?.financial_account_id,
+              );
+              void payments.markPaid(id, amount, account?.display_name);
+            }}
+            onUndoPaid={(id) => {
+              void payments.undoPaid(id);
+            }}
+            onSaveDue={payments.saveDue}
+            onResetDue={payments.resetDue}
+            onSaveAccount={async (account, draft) => {
+              const closeDay =
+                draft.statement_close_day === ""
+                  ? null
+                  : Number(draft.statement_close_day);
+              const dueDay =
+                draft.due_day_of_month === ""
+                  ? null
+                  : Number(draft.due_day_of_month);
+              const after =
+                draft.due_days_after_close === ""
+                  ? null
+                  : Number(draft.due_days_after_close);
+              const card_payment: Partial<CardPaymentConfig> = {
+                network: draft.network === "" ? null : draft.network,
+                colour: draft.colour,
+                statement_close_day: Number.isFinite(closeDay)
+                  ? closeDay
+                  : null,
+                due_rule_kind: draft.due_rule_kind,
+                due_day_of_month:
+                  draft.due_rule_kind === "fixed_day" && Number.isFinite(dueDay)
+                    ? dueDay
+                    : null,
+                due_days_after_close:
+                  draft.due_rule_kind === "days_after_close" &&
+                  Number.isFinite(after)
+                    ? after
+                    : null,
+                reminders_enabled: draft.reminders_enabled,
+                remind_on_due_day: draft.remind_on_due_day,
+                remind_when_overdue: draft.remind_when_overdue,
+                reminder_lead_days: draft.reminder_lead_days,
+                next_due: previewNextDue(
+                  {
+                    due_rule_kind: draft.due_rule_kind,
+                    due_day_of_month:
+                      draft.due_rule_kind === "fixed_day" ? dueDay : null,
+                    due_days_after_close:
+                      draft.due_rule_kind === "days_after_close" ? after : null,
+                    statement_close_day: Number.isFinite(closeDay)
+                      ? closeDay
+                      : null,
+                  },
+                  today,
+                ),
+              };
+              const digits = draft.last4.replace(/\D/g, "").slice(-4);
+              if (fixtureOnAccounts) {
+                return;
+              }
+              const saved = await workspace.updateAccount(account.id, {
+                display_name: draft.display_name,
+                active: draft.active,
+                card_payment,
+                ...(digits !== "" && digits !== (account.last4 ?? "")
+                  ? { statement_account_identifier: digits }
+                  : {}),
+              });
+              if (!saved.ok) {
+                throw new Error(saved.error);
+              }
+              await payments.reload();
+            }}
+            onCreateFromDraft={async (draft) => {
+              const input = draftToCreateInput(
+                draft,
+                workspace.workspace.adapters,
+              );
+              const retryKey = JSON.stringify(input);
+              const pending = createdPending.current;
+              const created =
+                pending !== null && pending.key === retryKey
+                  ? pending.account
+                  : await workspace.addAccount(input);
+              if (created === null) {
+                throw new Error(
+                  "Example data stays in the browser. Nothing was written.",
+                );
+              }
+              const closeDay =
+                draft.statement_close_day === ""
+                  ? null
+                  : Number(draft.statement_close_day);
+              const dueDay =
+                draft.due_day_of_month === ""
+                  ? null
+                  : Number(draft.due_day_of_month);
+              const after =
+                draft.due_days_after_close === ""
+                  ? null
+                  : Number(draft.due_days_after_close);
+              createdPending.current = { key: retryKey, account: created };
+              const configured = await workspace.updateAccount(created.id, {
+                active: draft.active,
+                card_payment: {
+                  network: draft.network === "" ? null : draft.network,
+                  colour: draft.colour,
+                  statement_close_day: Number.isFinite(closeDay)
+                    ? closeDay
+                    : null,
+                  due_rule_kind: draft.due_rule_kind,
+                  due_day_of_month:
+                    draft.due_rule_kind === "fixed_day" &&
+                    Number.isFinite(dueDay)
+                      ? dueDay
+                      : null,
+                  due_days_after_close:
+                    draft.due_rule_kind === "days_after_close" &&
+                    Number.isFinite(after)
+                      ? after
+                      : null,
+                  reminders_enabled: draft.reminders_enabled,
+                  remind_on_due_day: draft.remind_on_due_day,
+                  remind_when_overdue: draft.remind_when_overdue,
+                  reminder_lead_days: draft.reminder_lead_days,
+                },
+              });
+              if (!configured.ok) {
+                throw new Error(
+                  `Card added, but its due settings didn't save: ${configured.error}`,
+                );
+              }
+              createdPending.current = null;
+              await payments.reload();
+            }}
+          />
+        ) : null}
         {route.page === "settings" ? (
           <SettingsPage
             identity={workspace.workspace.identity}
@@ -537,7 +816,9 @@ export function App() {
             issuedToken={workspace.issuedToken}
             coverage={workspace.workspace.coverage}
             saving={workspace.saving}
-            onCreateAccount={workspace.addAccount}
+            onCreateAccount={async (input) => {
+              await workspace.addAccount(input);
+            }}
             onAddAlias={workspace.addWalletAlias}
             transactions={workspace.workspace.transactions.items}
             month={today.toISOString().slice(0, 7)}
@@ -548,6 +829,19 @@ export function App() {
             onRevokeToken={workspace.removeToken}
             onDismissIssuedToken={workspace.dismissIssuedToken}
             onOpenAccountImports={openAccountImports}
+            onOpenAccounts={() => {
+              go({ page: "accounts", ...emptyRoute });
+            }}
+            section={route.settingsSection}
+            fixture={fixtureOnAccounts}
+            narrow={narrow}
+            onNotice={(message, undo) => {
+              if (undo !== undefined) {
+                setDueNotice({ message, undo });
+                return;
+              }
+              setToast(message);
+            }}
             merchantRules={merchant.rules}
             onRemoveMerchantRule={(normalizedKey) => {
               void merchant.removeRule(normalizedKey);
@@ -555,7 +849,19 @@ export function App() {
           />
         ) : null}
       </AppShell>
-      {toast !== "" ? (
+      {dueNotice !== null ? (
+        <DueUndoToast
+          message={dueNotice.message}
+          {...(dueNotice.undo === undefined
+            ? {}
+            : {
+                onUndo: () => {
+                  dueNotice.undo?.();
+                  setDueNotice(null);
+                },
+              })}
+        />
+      ) : toast !== "" ? (
         <div className="toast" role="status">
           {toast}
         </div>
