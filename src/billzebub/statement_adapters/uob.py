@@ -23,6 +23,7 @@ from billzebub.statement_adapters.monopoly import (
     MonopolyStatementMetadata,
     MonopolyStatementSelection,
 )
+from billzebub.statement_adapters.payment_metadata import optional_amount, optional_due_date
 from billzebub.statement_adapters.uob_ref_no import strip_uob_statement_ref_no
 from billzebub.statement_extraction import StatementAdapterError
 
@@ -70,7 +71,7 @@ def uob_credit_card_adapter(*, bank: type[Any] = Uob) -> MonopolyStatementAdapte
     """Build the versioned UOB adapter used by the worker registry."""
     return MonopolyStatementAdapter(
         key="uob-credit-card",
-        adapter_version="uob-credit-2",
+        adapter_version="uob-credit-3",
         institution="uob",
         definition=MonopolyAdapterDefinition(
             bank=bank,
@@ -125,6 +126,11 @@ def _selection(
         currency="SGD",
         opening_balance_text=opening_balance,
         closing_balance_text=closing_balance,
+        payment_due_date=(
+            optional_due_date(lines, r"Due\s+Date")
+            or optional_due_date(lines, r"Please\s+pay\s+by")
+        ),
+        minimum_due=optional_amount(lines, r"MINIMUM\s+PAYMENT", "minimum_due"),
     )
     return MonopolyStatementSelection(
         metadata=metadata,
@@ -153,7 +159,7 @@ def _sections(statement: Any) -> tuple[_Section, ...]:
             marker_line, card_number = prior_markers[-1]
             if line_number - marker_line > 10:
                 raise StatementAdapterError("account_section_marker_missing")
-            header_markers.append((page_number, line_number, card_number))
+            header_markers.append((page_number, marker_line, card_number))
 
     starts: list[tuple[int, int, str]] = []
     for marker in header_markers:

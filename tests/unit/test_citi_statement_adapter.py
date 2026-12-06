@@ -61,7 +61,7 @@ def test_citi_adapter_satisfies_credit_card_statement_contract(tmp_path: Path) -
 
 
 def test_citi_adapter_version_includes_monopoly_and_billzebub_versions() -> None:
-    assert citi_credit_card_adapter().version == "monopoly-0.21.6+citi-credit-5"
+    assert citi_credit_card_adapter().version == "monopoly-0.21.6+citi-credit-6"
 
 
 def _write_lines(path: Path, lines: list[str]) -> None:
@@ -93,7 +93,7 @@ def _premiermiles_lines(due_lines: list[str] | None = None) -> list[str]:
         ["Payment Due Date:", "July 30, 2026"],
     ],
 )
-def test_citi_premiermiles_uses_payment_due_date_when_statement_date_is_absent(
+def test_citi_premiermiles_uses_existing_transaction_fallback_not_due_date(
     tmp_path: Path,
     due_lines: list[str],
 ) -> None:
@@ -103,16 +103,16 @@ def test_citi_premiermiles_uses_payment_due_date_when_statement_date_is_absent(
     assert citi_credit_card_adapter().discover_account_identifiers(pdf, ()) == ("4444",)
     candidate = citi_credit_card_adapter().extract(pdf, ())
 
-    assert candidate.statement_date == date(2026, 7, 30)
-    assert candidate.period_start == date(2026, 7, 1)
-    assert candidate.period_end == date(2026, 7, 30)
+    assert candidate.payment_due_date == date(2026, 7, 30)
+    assert candidate.period_start == date(2026, 6, 26)
+    assert candidate.period_end == date(2026, 7, 25)
     assert [row.provider_transaction_date for row in candidate.rows] == [
         date(2026, 7, 10),
         date(2026, 7, 20),
         date(2026, 7, 25),
     ]
     assert [row.posted_amount_text for row in candidate.rows] == ["-10.00", "5.00", "2.00"]
-    assert re.fullmatch(r"citi:2026-07-30:[0-9a-f]{16}", candidate.statement_identity)
+    assert re.fullmatch(r"citi:2026-07-25:[0-9a-f]{16}", candidate.statement_identity)
 
 
 def test_citi_rewards_statement_date_wins_over_payment_due_date_and_filename(
@@ -223,7 +223,7 @@ def test_citi_premiermiles_uses_configured_last4_when_header_card_is_missing(
     )
 
     assert candidate.account_identifier == "7045"
-    assert candidate.statement_date == date(2026, 7, 30)
+    assert candidate.payment_due_date == date(2026, 7, 30)
     assert candidate.closing_balance_text == "103.00"
     assert [row.posted_amount_text for row in candidate.rows] == ["-10.00", "5.00", "2.00"]
 
@@ -313,8 +313,8 @@ def test_citi_payment_due_date_accepts_day_month_comma(tmp_path: Path) -> None:
 
     candidate = citi_credit_card_adapter().extract(pdf, ())
 
-    assert candidate.statement_date == date(2026, 3, 30)
-    assert candidate.period_start == date(2026, 3, 1)
+    assert candidate.payment_due_date == date(2026, 3, 30)
+    assert candidate.period_start == date(2026, 2, 26)
     assert candidate.account_identifier == "4444"
     assert [row.provider_transaction_date for row in candidate.rows] == [
         date(2026, 3, 10),
@@ -434,7 +434,7 @@ def test_citi_premiermiles_grand_total_is_the_closing_balance(tmp_path: Path) ->
     candidate = citi_credit_card_adapter().extract(pdf, (), expected_account_identifier="7045")
 
     assert candidate.account_identifier == "7045"
-    assert candidate.statement_date == date(2026, 7, 30)
+    assert candidate.payment_due_date == date(2026, 7, 30)
     assert candidate.opening_balance_text == "100.00"
     assert candidate.closing_balance_text == "48.20"
     assert [row.posted_amount_text for row in candidate.rows] == ["-48.20"]
@@ -468,7 +468,7 @@ def test_citi_card_amount_closing_wins_over_a_different_grand_total(
 
     candidate = citi_credit_card_adapter().extract(pdf, (), expected_account_identifier="7045")
 
-    assert candidate.statement_date == date(2026, 7, 30)
+    assert candidate.payment_due_date == date(2026, 7, 30)
     assert candidate.closing_balance_text == "103.00"
     assert candidate.account_identifier == "7045"
 
@@ -752,16 +752,17 @@ def test_citi_real_due_date_wins_over_a_blank_due_date(tmp_path: Path) -> None:
 
     candidate = citi_credit_card_adapter().extract(pdf, (), expected_account_identifier="7045")
 
-    assert candidate.statement_date == date(2026, 7, 30)
+    assert candidate.payment_due_date == date(2026, 7, 30)
     assert candidate.closing_balance_text == "48.20"
 
 
-def test_citi_two_payment_due_dates_are_ambiguous(tmp_path: Path) -> None:
+def test_citi_two_payment_due_dates_leave_due_date_null(tmp_path: Path) -> None:
     pdf = tmp_path / _HASH_PDF
     _write_lines(
         pdf,
         _masked_premier(
             [
+                "Statement Date 11 Jul 2026",
                 "Payment Due Date: July 30, 2026",
                 "Payment Due Date: August 15, 2026",
                 "BALANCE PREVIOUS STATEMENT 100.00",
@@ -770,14 +771,10 @@ def test_citi_two_payment_due_dates_are_ambiguous(tmp_path: Path) -> None:
         ),
     )
 
-    error = _metadata_error(pdf)
-    _assert_metadata(
-        error,
-        code="statement_metadata_ambiguous",
-        field="statement_date",
-        problem="ambiguous",
-        candidates=["2026-07-30", "2026-08-15"],
-    )
+    candidate = citi_credit_card_adapter().extract(pdf, ())
+
+    assert candidate.statement_date == candidate.period_end == date(2026, 7, 11)
+    assert candidate.payment_due_date is None
 
 
 def test_citi_opening_balance_without_a_match_is_missing(tmp_path: Path) -> None:
@@ -878,3 +875,74 @@ def test_metadata_candidates_mask_card_numbers_and_persist() -> None:
         )
         == {}
     )
+
+
+@pytest.mark.parametrize("label", ["Minimum Payment Due", "Minimum Amount Due", "Minimum Payment"])
+def test_citi_due_date_and_minimum_are_separate_from_cycle(tmp_path: Path, label: str) -> None:
+    from decimal import Decimal
+
+    pdf = tmp_path / "synthetic.pdf"
+    _write_lines(
+        pdf,
+        _premiermiles_lines(
+            [
+                "Statement Date 26 Jul 2026",
+                "Payment Due Date: August 15, 2026",
+                f"{label}: S$50.00",
+            ]
+        ),
+    )
+    candidate = citi_credit_card_adapter().extract(pdf, ())
+    assert candidate.statement_date == candidate.period_end == date(2026, 7, 26)
+    assert candidate.payment_due_date == date(2026, 8, 15)
+    assert candidate.minimum_due == Decimal("50.00")
+    assert candidate.statement_identity.startswith("citi:2026-07-26:")
+
+
+@pytest.mark.parametrize("blank", ["---", "", "—"])
+def test_citi_blank_due_date_is_none(tmp_path: Path, blank: str) -> None:
+    from billzebub.statement_adapters.citi import _payment_due_date
+
+    assert _payment_due_date([f"Payment Due Date: {blank}"]) is None
+    pdf = tmp_path / "synthetic.pdf"
+    _write_lines(
+        pdf, _premiermiles_lines(["Statement Date 26 Jul 2026", f"Payment Due Date: {blank}"])
+    )
+    assert citi_credit_card_adapter().extract(pdf, ()).payment_due_date is None
+
+
+def test_citi_due_date_alone_does_not_supply_cycle(tmp_path: Path) -> None:
+    pdf = tmp_path / "synthetic.pdf"
+    _write_lines(
+        pdf,
+        [
+            "CITIBANK",
+            "Payment Due Date: August 15, 2026",
+            "BALANCE PREVIOUS STATEMENT 0.00",
+            "1111222233334444",
+            "DATE DESCRIPTION AMOUNT",
+            "1111222233334444 0.00",
+        ],
+    )
+    with pytest.raises(StatementAdapterError, match="statement_metadata_missing"):
+        citi_credit_card_adapter().extract(pdf, ())
+
+
+@pytest.mark.parametrize("minimum", [None, "Total Minimum Payment", "MINIMUM PAYMENT"])
+def test_citi_optional_minimum_and_amount_past_due(tmp_path: Path, minimum: str | None) -> None:
+    from decimal import Decimal
+
+    pdf = tmp_path / "synthetic-payment-facts.pdf"
+    lines = [
+        "Statement Date 26 Jul 2026",
+        "Payment Due Date: August 15, 2026",
+        "AMOUNT PAST DUE: 12.00",
+        "Current Balance 103.00",
+    ]
+    if minimum:
+        lines.append(f"{minimum}: 25.00")
+    _write_lines(pdf, _premiermiles_lines(lines))
+    candidate = citi_credit_card_adapter().extract(pdf, ())
+    assert candidate.minimum_due == (Decimal("25.00") if minimum else None)
+    assert candidate.amount_past_due == Decimal("12.00")
+    assert candidate.closing_balance_text == "103.00"

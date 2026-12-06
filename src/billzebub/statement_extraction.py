@@ -37,7 +37,16 @@ from billzebub.persistence.models import (
 _DECIMAL_PATTERN = re.compile(r"^-?(?:0|[1-9]\d*)\.\d+$")
 _SECRET_NAME_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,119}$")
 _UNMASKED_PAN = re.compile(r"\d{13,}")
-_METADATA_FIELDS = frozenset({"statement_date", "closing_balance", "opening_balance"})
+_METADATA_FIELDS = frozenset(
+    {
+        "statement_date",
+        "closing_balance",
+        "opening_balance",
+        "payment_due_date",
+        "minimum_due",
+        "amount_past_due",
+    }
+)
 _METADATA_PROBLEMS = frozenset({"missing", "ambiguous"})
 _MAX_METADATA_FIELDS = 8
 _MAX_METADATA_CANDIDATES = 8
@@ -99,6 +108,9 @@ class StatementCandidate:
     closing_balance_text: str
     candidate_row_count: int
     rows: tuple[StatementRowCandidate, ...]
+    payment_due_date: date | None = None
+    minimum_due: Decimal | None = None
+    amount_past_due: Decimal | None = None
 
 
 class StatementAdapter(Protocol):
@@ -472,6 +484,10 @@ class StatementExtraction:
                 prior.period_start != candidate.period_start
                 or prior.period_end != candidate.period_end
             ),
+            "payment_metadata_changed": any(
+                getattr(prior, field) != getattr(candidate, field)
+                for field in ("payment_due_date", "minimum_due", "amount_past_due")
+            ),
             "balances_changed": (
                 prior.opening_balance
                 != self._decimal(candidate.opening_balance_text, "opening_balance")
@@ -548,6 +564,9 @@ class StatementExtraction:
                 statement_currency=candidate.currency,
                 opening_balance=validated.opening_balance,
                 closing_balance=validated.closing_balance,
+                payment_due_date=candidate.payment_due_date,
+                minimum_due=candidate.minimum_due,
+                amount_past_due=candidate.amount_past_due,
                 candidate_row_count=candidate.candidate_row_count,
                 claim_count=len(candidate.rows),
                 candidate_hash=validated.candidate_hash,
@@ -560,6 +579,9 @@ class StatementExtraction:
             )
             session.add(extraction)
             session.flush()
+            from billzebub.card_payments import accept_payment_due
+
+            accept_payment_due(session, account, extraction)
             for row, amount, original_amount in zip(
                 candidate.rows,
                 validated.posted_amounts,
@@ -834,6 +856,10 @@ class StatementExtraction:
 
         opening = StatementExtraction._decimal(candidate.opening_balance_text, "opening_balance")
         closing = StatementExtraction._decimal(candidate.closing_balance_text, "closing_balance")
+        for field in ("minimum_due", "amount_past_due"):
+            value = getattr(candidate, field)
+            if value is not None and not value.is_finite():
+                raise _ValidationFailure("invalid_decimal_string", {"field": field})
         amounts: list[Decimal] = []
         original_amounts: list[Decimal | None] = []
         locator_keys: set[tuple[int, int, int, int]] = set()
@@ -934,7 +960,7 @@ class StatementExtraction:
             asdict(candidate),
             sort_keys=True,
             separators=(",", ":"),
-            default=lambda value: value.isoformat() if isinstance(value, date) else value,
+            default=lambda value: value.isoformat() if isinstance(value, date) else str(value),
         ).encode()
         return hashlib.sha256(encoded).hexdigest()
 

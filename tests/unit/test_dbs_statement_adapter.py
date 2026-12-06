@@ -68,7 +68,7 @@ def test_dbs_adapter_satisfies_credit_card_statement_contract(tmp_path: Path) ->
 
 
 def test_dbs_adapter_version_includes_monopoly_and_billzebub_versions() -> None:
-    assert dbs_credit_card_adapter().version == "monopoly-0.21.6+dbs-credit-1"
+    assert dbs_credit_card_adapter().version == "monopoly-0.21.6+dbs-credit-2"
 
 
 def test_deployment_registry_contains_only_accepted_adapters() -> None:
@@ -97,3 +97,62 @@ def test_dbs_adapter_fails_closed_when_the_statement_template_changes(tmp_path: 
 
     with pytest.raises(StatementAdapterError, match="monopoly_adapter_failed"):
         adapter.extract(pdf, ())
+
+
+@pytest.mark.parametrize("label", ["MINIMUM PAYMENT", "Monthly Minimum Payment"])
+def test_dbs_payment_labels_and_grand_total(tmp_path: Path, label: str) -> None:
+    from decimal import Decimal
+
+    pdf = tmp_path / "dbs-payments.pdf"
+    document = pymupdf.open()  # type: ignore[no-untyped-call]
+    page = document.new_page()
+    page.insert_text(
+        (40, 40),
+        "\n".join(
+            [
+                "DBS",
+                "31 Jan 2026",
+                "CARD NUMBER 1111 2222 3333 4444",
+                "PAYMENT DUE DATE: 20 Feb 2026",
+                f"{label}: S$25.00",
+                "PREVIOUS BALANCE 100.00",
+                "DATE DESCRIPTION AMOUNT (S$)",
+                "10 Jan FICTIONAL BOOKSHOP 10.00",
+                "TOTAL: 110.00",
+                "GRAND TOTAL FOR ALL CARD ACCOUNTS 110.00",
+            ]
+        ),
+        fontname="cour",
+        fontsize=9,
+    )
+    document.save(pdf)  # type: ignore[no-untyped-call]
+    document.close()  # type: ignore[no-untyped-call]
+    candidate = dbs_credit_card_adapter().extract(pdf, ())
+    assert candidate.payment_due_date == date(2026, 2, 20)
+    assert candidate.minimum_due == Decimal("25.00")
+    assert candidate.closing_balance_text == "110.00"
+    assert candidate.statement_date == candidate.period_end == date(2026, 1, 31)
+    assert candidate.amount_past_due is None
+
+
+def test_dbs_grand_total_mismatch_keeps_card_total() -> None:
+    from datetime import UTC, datetime
+    from types import SimpleNamespace
+
+    from billzebub.statement_adapters.dbs import _metadata
+
+    statement = SimpleNamespace(
+        statement_date=datetime(2026, 1, 31, tzinfo=UTC),
+        config=Dbs.credit,
+        pages=[
+            SimpleNamespace(
+                lines=[
+                    "CARD NUMBER 1111 2222 3333 4444",
+                    "PREVIOUS BALANCE 100.00",
+                    "TOTAL: 110.00",
+                    "GRAND TOTAL FOR ALL CARD ACCOUNTS 120.00",
+                ]
+            )
+        ],
+    )
+    assert _metadata(statement).closing_balance_text == "110.00"

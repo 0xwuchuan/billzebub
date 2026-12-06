@@ -179,6 +179,14 @@ def parser() -> argparse.ArgumentParser:
         help="excluded Source Artifact to re-extract; repeat for each artifact",
     )
 
+    latest = statements_commands.add_parser(
+        "reextract-latest", help="select the latest statement per card; dry-run by default"
+    )
+    latest_scope = latest.add_mutually_exclusive_group(required=True)
+    latest_scope.add_argument("--account", type=UUID)
+    latest_scope.add_argument("--all", action="store_true")
+    latest.add_argument("--apply", action="store_true")
+
     jev = commands.add_parser("jev", help="operate Jev categorization jobs")
     jev_commands = jev.add_subparsers(dest="jev_command", required=True)
     requeue_failed = jev_commands.add_parser(
@@ -343,6 +351,23 @@ def main(argv: Sequence[str] | None = None) -> None:
             for reextract_report in reports:
                 print(format_statement_reextract(reextract_report))
             return
+        if arguments.command == "statements" and arguments.statements_command == "reextract-latest":
+            try:
+                reextractor = _statement_reextractor(database, settings)
+                selected = reextractor.latest(arguments.account)
+                for item in selected:
+                    print(
+                        f"account_id={item.account_id} artifact_id={item.artifact_id} "
+                        f"parser={item.previous_version} -> {item.current_version}"
+                    )
+                if arguments.apply:
+                    for latest_report in reextractor.reextract_latest(selected):
+                        print(format_statement_reextract(latest_report))
+                else:
+                    print(f"Dry run: {len(selected)} statement(s); pass --apply to re-extract.")
+            except StatementReextractError as error:
+                raise SystemExit(str(error)) from None
+            return
         if arguments.command == "jev" and arguments.jev_command == "requeue-failed":
             requeue_report = requeue_failed_categorizations(
                 database,
@@ -447,6 +472,10 @@ def _run_statement_reextract(
     settings: Settings,
     artifact_ids: tuple[UUID, ...],
 ) -> tuple[StatementReextractReport, ...]:
+    return _statement_reextractor(database, settings).reextract(artifact_ids)
+
+
+def _statement_reextractor(database: Database, settings: Settings) -> StatementReextractor:
     registry = StatementAdapterRegistry(configured_statement_adapters())
     extraction = StatementExtraction(
         database,
@@ -454,9 +483,7 @@ def _run_statement_reextract(
         registry,
         password_root=settings.statement_password_root,
     )
-    return StatementReextractor(database, extraction, registry, JobQueue(database)).reextract(
-        artifact_ids
-    )
+    return StatementReextractor(database, extraction, registry, JobQueue(database))
 
 
 def _print_uob_ref_no_report(report: UobRefNoBackfillReport) -> None:

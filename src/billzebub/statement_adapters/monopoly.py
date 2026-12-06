@@ -32,6 +32,9 @@ class MonopolyStatementMetadata:
     currency: str
     opening_balance_text: str
     closing_balance_text: str
+    payment_due_date: date | None = None
+    minimum_due: Decimal | None = None
+    amount_past_due: Decimal | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -247,6 +250,9 @@ class MonopolyStatementAdapter:
             currency=metadata.currency,
             opening_balance_text=metadata.opening_balance_text,
             closing_balance_text=metadata.closing_balance_text,
+            payment_due_date=metadata.payment_due_date,
+            minimum_due=metadata.minimum_due,
+            amount_past_due=metadata.amount_past_due,
             candidate_row_count=candidate_row_count,
             rows=tuple(rows),
         )

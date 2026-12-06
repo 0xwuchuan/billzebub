@@ -19,6 +19,7 @@ from billzebub.persistence.models import (
     AuditActorKind,
     Extraction,
     FinancialAccount,
+    FinancialAccountKind,
     PendingReview,
     ReviewEvent,
     SourceArtifact,
@@ -58,6 +59,14 @@ class StatementReextractReport:
 
 
 @dataclass(frozen=True, slots=True)
+class LatestStatement:
+    account_id: UUID
+    artifact_id: UUID
+    previous_version: str
+    current_version: str
+
+
+@dataclass(frozen=True, slots=True)
 class _CurrentExtraction:
     extraction_id: UUID
     status: str
@@ -68,7 +77,7 @@ class _CurrentExtraction:
 class _ReextractPlan:
     artifact_id: UUID
     account_id: UUID
-    review_id: UUID
+    review_id: UUID | None
     current: _CurrentExtraction | None
 
 
@@ -96,6 +105,101 @@ class StatementReextractor:
         if not identifiers:
             raise StatementReextractError("reextract requires an artifact id")
         plans = tuple(self._plan(artifact_id) for artifact_id in identifiers)
+        return tuple(self._run(plan) for plan in plans)
+
+    def latest(self, account_id: UUID | None = None) -> tuple[LatestStatement, ...]:
+        """Read-only selection: newest statement cycle per card, then newest attempt.
+
+        Failed extractions without a cycle sort after dated statements, using
+        creation time when no dated statement exists. Inactive cards remain
+        selectable; selecting a card does not alter its extraction history.
+        """
+        with self._database.read() as session:
+            accounts_query = (
+                select(FinancialAccount)
+                .where(
+                    FinancialAccount.kind == FinancialAccountKind.CREDIT_CARD,
+                    FinancialAccount.statement_adapter_key.is_not(None),
+                )
+                .order_by(FinancialAccount.slug, FinancialAccount.id)
+            )
+            if account_id is not None:
+                accounts_query = accounts_query.where(FinancialAccount.id == account_id)
+            accounts = session.scalars(accounts_query).all()
+            if account_id is not None and not accounts:
+                raise StatementReextractError("Financial Account is not a configured credit card")
+            selected = []
+            for account in accounts:
+                row = session.scalar(
+                    select(Extraction)
+                    .join(SourceArtifact, SourceArtifact.id == Extraction.artifact_id)
+                    .where(
+                        Extraction.financial_account_id == account.id,
+                        SourceArtifact.media_type == "application/pdf",
+                    )
+                    .order_by(
+                        Extraction.period_end.desc().nulls_last(),
+                        Extraction.statement_date.desc().nulls_last(),
+                        Extraction.created_at.desc(),
+                        Extraction.id.desc(),
+                    )
+                    .limit(1)
+                )
+                if row is None:
+                    continue
+                assert account.statement_adapter_key is not None
+                try:
+                    adapter = self._adapters.get(account.statement_adapter_key)
+                except StatementAdapterError as error:
+                    raise StatementReextractError("statement adapter is not configured") from error
+                selected.append(
+                    LatestStatement(
+                        account.id, row.artifact_id, row.parser_version, adapter.version
+                    )
+                )
+            return tuple(selected)
+
+    def reextract_latest(
+        self, selected: tuple[LatestStatement, ...]
+    ) -> tuple[StatementReextractReport, ...]:
+        plans = []
+        for item in selected:
+            with self._database.read() as session:
+                account = session.get(FinancialAccount, item.account_id)
+                if account is None or account.statement_adapter_key is None:
+                    raise StatementReextractError("Financial Account has no statement adapter")
+                adapter = self._adapters.get(account.statement_adapter_key)
+                current = session.scalar(
+                    select(Extraction).where(
+                        Extraction.artifact_id == item.artifact_id,
+                        Extraction.financial_account_id == item.account_id,
+                        Extraction.adapter_key == adapter.key,
+                        Extraction.parser_version == adapter.version,
+                    )
+                )
+                accepted = session.scalar(
+                    select(Extraction.id)
+                    .where(
+                        Extraction.artifact_id == item.artifact_id,
+                        Extraction.financial_account_id == item.account_id,
+                        Extraction.status == "accepted",
+                    )
+                    .limit(1)
+                )
+                if accepted is not None:
+                    plans.append(
+                        _ReextractPlan(
+                            item.artifact_id,
+                            item.account_id,
+                            None,
+                            _CurrentExtraction(current.id, current.status, current.claim_count)
+                            if current
+                            else None,
+                        )
+                    )
+                    continue
+            # Keep the excluded-failure review/audit behavior of `reextract`.
+            plans.append(self._plan(item.artifact_id))
         return tuple(self._run(plan) for plan in plans)
 
     def _plan(self, artifact_id: UUID) -> _ReextractPlan:
@@ -184,7 +288,8 @@ class StatementReextractor:
                 claim_count=plan.current.claim_count,
                 enqueued_reconciliation=False,
             )
-        self._record_request(plan.review_id)
+        if plan.review_id is not None:
+            self._record_request(plan.review_id)
         outcome = self._extraction.extract(
             artifact_id=plan.artifact_id,
             financial_account_id=plan.account_id,

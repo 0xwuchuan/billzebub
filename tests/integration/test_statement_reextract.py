@@ -359,7 +359,7 @@ def test_citi_credit_4_reextracts_and_citi_credit_5_stays_version_unchanged(
 ) -> None:
     live = citi_credit_card_adapter()
     previous_version = "monopoly-0.21.6+citi-credit-4"
-    assert live.version == "monopoly-0.21.6+citi-credit-5"
+    assert live.version == "monopoly-0.21.6+citi-credit-6"
     assert live.key == "citi-credit-card"
 
     previous_account, previous_artifact, previous_store = _source(
@@ -373,7 +373,7 @@ def test_citi_credit_4_reextracts_and_citi_credit_5_stays_version_unchanged(
     current_account, current_artifact, current_store = _source(
         database,
         tmp_path,
-        slug="citi-credit-5-stored",
+        slug="citi-credit-6-stored",
         adapter_key=live.key,
         institution=live.institution,
         content=b"%PDF-1.7\nsynthetic citi credit current\n%%EOF\n",
@@ -426,3 +426,73 @@ def test_citi_credit_4_reextracts_and_citi_credit_5_stays_version_unchanged(
     assert format_statement_reextract(current_report).endswith("parser version bump required")
     assert _request_count(database, current_failed.review_id) == 0
     assert _request_count(database, previous_failed.review_id) == 1
+
+
+def _accepted_source(
+    database: Database, tmp_path: Path, slug: str
+) -> tuple[UUID, UUID, ContentAddressedStore, ExtractionOutcome]:
+    account_id, artifact_id, store = _source(database, tmp_path, slug=slug)
+    accepted = StatementExtraction(
+        database,
+        store,
+        StatementAdapterRegistry([SyntheticStatementAdapter(_candidate())]),
+        password_root=tmp_path / "passwords",
+    ).extract(artifact_id=artifact_id, financial_account_id=account_id)
+    assert accepted.status is ExtractionStatus.ACCEPTED
+    return account_id, artifact_id, store, accepted
+
+
+def _extraction_count(database: Database) -> int:
+    with database.transaction() as session:
+        count = session.scalar(select(func.count()).select_from(Extraction))
+    assert count is not None
+    return int(count)
+
+
+@pytest.mark.integration
+def test_reextract_latest_selection_is_read_only(database: Database, tmp_path: Path) -> None:
+    account_id, artifact_id, store, _accepted = _accepted_source(
+        database, tmp_path, "synthetic-latest-card"
+    )
+    later = SyntheticStatementAdapter(_candidate())
+    later.version = "1.0.1"
+    service = _service(database, store, tmp_path, later)
+    before = _extraction_count(database)
+
+    selected_all = service.latest()
+    selected_one = service.latest(account_id)
+
+    assert selected_all == selected_one
+    assert len(selected_one) == 1
+    assert selected_one[0].account_id == account_id
+    assert selected_one[0].artifact_id == artifact_id
+    assert selected_one[0].previous_version == "1.0.0"
+    assert selected_one[0].current_version == "1.0.1"
+    assert _extraction_count(database) == before
+    with pytest.raises(StatementReextractError, match="not a configured credit card"):
+        service.latest(uuid7())
+
+
+@pytest.mark.integration
+def test_reextract_latest_apply_keeps_accepted_claims_until_review(
+    database: Database, tmp_path: Path
+) -> None:
+    account_id, _artifact_id, store, accepted = _accepted_source(
+        database, tmp_path, "synthetic-latest-apply"
+    )
+    later = SyntheticStatementAdapter(_candidate())
+    later.version = "1.0.1"
+    service = _service(database, store, tmp_path, later)
+
+    reports = service.reextract_latest(service.latest(account_id))
+    again = service.reextract_latest(service.latest(account_id))
+
+    assert len(reports) == 1
+    assert accepted.extraction_id is not None
+    assert len(ClaimBook(database).for_extraction(accepted.extraction_id)) == 2
+    report = reports[0]
+    assert report.action is StatementReextractAction.EXTRACTED
+    assert report.status == "reprocess_required"
+    assert report.enqueued_reconciliation is False
+    assert again[0].extraction_id == report.extraction_id
+    assert _reconcile_count(database, account_id) == 0

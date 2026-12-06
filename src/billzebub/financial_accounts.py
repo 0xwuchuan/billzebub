@@ -12,9 +12,11 @@ from uuid import UUID
 
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import object_session
 from uuid6 import uuid7
 
-from billzebub.persistence.models import FinancialAccount, FinancialAccountKind
+from billzebub.card_payments import CardPaymentWire
+from billzebub.persistence.models import CardPaymentConfig, FinancialAccount, FinancialAccountKind
 
 if TYPE_CHECKING:
     from billzebub.persistence.database import Database
@@ -71,6 +73,8 @@ class FinancialAccountRecord:
     active: bool
     password_configured: bool
     inbox_ready: bool
+    last4: str | None = None
+    card_payment: CardPaymentWire | None = None
 
 
 class FinancialAccountBootstrap:
@@ -340,6 +344,8 @@ class FinancialAccountBootstrap:
         return normalized
 
     def _record(self, account: FinancialAccount) -> FinancialAccountRecord:
+        session = object_session(account)
+        config = session.get(CardPaymentConfig, account.id) if session is not None else None
         return FinancialAccountRecord(
             id=account.id,
             slug=account.slug,
@@ -351,4 +357,6 @@ class FinancialAccountBootstrap:
             active=account.active,
             password_configured=self._secret_is_configured(account.statement_password_secret),
             inbox_ready=self._inbox_is_ready(account.slug, account.kind),
+            last4=account.statement_account_identifier,
+            card_payment=CardPaymentWire.model_validate(config) if config is not None else None,
         )

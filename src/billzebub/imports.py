@@ -6,6 +6,7 @@ from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
+from decimal import Decimal
 from typing import Any
 from uuid import UUID
 
@@ -78,6 +79,9 @@ class ImportRecord:
     created_at: datetime
     accepted_at: datetime | None
     dismissed_at: datetime | None
+    payment_due_date: date | None = None
+    minimum_due: Decimal | None = None
+    amount_past_due: Decimal | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -341,6 +345,9 @@ class ImportCatalog:
             adapter_key=extraction.adapter_key,
             parser_version=extraction.parser_version,
             statement_date=extraction.statement_date,
+            payment_due_date=extraction.payment_due_date,
+            minimum_due=extraction.minimum_due,
+            amount_past_due=extraction.amount_past_due,
             period_start=extraction.period_start,
             period_end=extraction.period_end,
             candidate_row_count=extraction.candidate_row_count,

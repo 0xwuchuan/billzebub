@@ -30,6 +30,7 @@ from billzebub.agent_facade import (
 from billzebub.apple_wallet import AppleWalletCaptureOutcome, AppleWalletIngestion
 from billzebub.artifact_capture import ArtifactCapture
 from billzebub.artifacts import ArtifactStoreError, ContentAddressedStore
+from billzebub.card_payments import CardPaymentWire
 from billzebub.categories import CategoryCatalog, CategoryError, CategoryRecord, CategoryUpdate
 from billzebub.category_spend import CategorySpendError, CategorySpendReport
 from billzebub.config import Settings
@@ -62,6 +63,7 @@ from billzebub.owner_transaction_actions import (
     OwnerTransactionActions,
 )
 from billzebub.owner_workspace import OwnerWorkspace, OwnerWorkspaceError
+from billzebub.payment_api import AccountPatch, patch_account, push_router
 from billzebub.persistence.database import Database
 from billzebub.persistence.models import AuditActorKind, FinancialAccountKind
 from billzebub.recurrings import (
@@ -491,6 +493,8 @@ class OwnerAliasWire(BaseModel):
 
 
 class OwnerFinancialAccountWire(BaseModel):
+    last4: str | None = None
+    card_payment: CardPaymentWire | None = None
     id: UUID
     slug: str
     display_name: str
@@ -1396,6 +1400,49 @@ def create_app(
                 "Financial Account setup invalid",
             )
         return _owner_financial_account(account, ())
+
+    @app.get("/api/v1/financial-accounts/{account_id}", response_model=OwnerFinancialAccountWire)
+    def get_owner_financial_account(
+        account_id: UUID,
+        _identity: OwnerIdentity = owner_dependency,
+        bootstrap: AccountBootstrapRuntime = account_bootstrap_dependency,
+        aliases: AccountAliasRuntime = account_aliases_dependency,
+    ) -> OwnerFinancialAccountWire:
+        try:
+            account = bootstrap.get(account_id)
+        except FinancialAccountSetupError as error:
+            raise ProblemError(
+                404, "financial_account_not_found", "Financial Account was not found"
+            ) from error
+        return _owner_financial_account(
+            account, _aliases_by_account(aliases.list()).get(account_id, ())
+        )
+
+    @app.patch("/api/v1/financial-accounts/{account_id}", response_model=OwnerFinancialAccountWire)
+    def patch_owner_financial_account(
+        account_id: UUID,
+        payload: AccountPatch,
+        _identity: OwnerIdentity = browser_mutation_dependency,
+        bootstrap: AccountBootstrapRuntime = account_bootstrap_dependency,
+        aliases: AccountAliasRuntime = account_aliases_dependency,
+    ) -> OwnerFinancialAccountWire:
+        if not isinstance(runtime.database, Database):
+            raise ProblemError(
+                503, "financial_accounts_unavailable", "Financial Accounts unavailable"
+            )
+        patch_account(
+            runtime.database, account_id, payload, datetime.now(ZoneInfo("Asia/Singapore")).date()
+        )
+        return _owner_financial_account(
+            bootstrap.get(account_id), _aliases_by_account(aliases.list()).get(account_id, ())
+        )
+
+    if isinstance(runtime.database, Database):
+        app.include_router(
+            push_router(
+                runtime.database, resolved_settings, owner_dependency, browser_mutation_dependency
+            )
+        )
 
     @app.post(
         "/api/v1/financial-accounts/{account_id}/aliases",
@@ -2338,6 +2385,8 @@ def _owner_financial_account(
         password_configured=account.password_configured,
         inbox_ready=account.inbox_ready,
         aliases=[_owner_alias(alias) for alias in aliases],
+        last4=account.last4,
+        card_payment=account.card_payment,
     )
 
 

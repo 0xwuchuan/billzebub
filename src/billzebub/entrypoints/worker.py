@@ -34,6 +34,11 @@ from billzebub.jev_categorizer import (
     jev_retry_delay,
 )
 from billzebub.jobs import EnqueuedJob, JobQueue
+from billzebub.payment_reminders import (
+    PAYMENT_REMINDER_JOB,
+    PaymentReminderScheduler,
+    send_payment_due_reminders,
+)
 from billzebub.persistence.database import Database
 from billzebub.reconciliation import Reconciliation, ReconciliationRun
 from billzebub.recurrings import (
@@ -51,6 +56,7 @@ from billzebub.statement_extraction import (
     StatementExtraction,
 )
 from billzebub.statement_inbox import StatementInbox
+from billzebub.web_push import WebPushSender
 from billzebub.worker import JobHandler, RetryableJobError, TerminalJobError, Worker, job_attempt
 
 logger = logging.getLogger(__name__)
@@ -254,9 +260,21 @@ def main() -> None:
         timezone=ZoneInfo(settings.jev_catchup_timezone),
     )
 
+    reminder_scheduler = PaymentReminderScheduler(hour=settings.reminder_hour)
+    sender = WebPushSender(settings)
+
+    def send_reminders(payload: dict[str, Any]) -> None:
+        del payload
+        with database.transaction() as session:
+            send_payment_due_reminders(
+                session, sender, datetime.now(ZoneInfo("Asia/Singapore")).date()
+            )
+
+    handlers = worker_handlers(queue, extraction, reconciliation, categorizer, recurrings)
+    handlers[PAYMENT_REMINDER_JOB] = send_reminders
     worker = Worker(
         queue,
-        handlers=worker_handlers(queue, extraction, reconciliation, categorizer, recurrings),
+        handlers=handlers,
         worker_id=f"{socket.gethostname()}:{id(stop)}",
         poll_seconds=settings.worker_poll_seconds,
     )
@@ -268,6 +286,11 @@ def main() -> None:
                 logging.error("statement inbox poll failed")
             run_date = catchup.catchup_date(datetime.now(UTC))
             enqueue_scheduled_catch_up(queue, run_date)
+            reminder_date = reminder_scheduler.catchup_date(datetime.now(UTC))
+            if reminder_date is not None:
+                queue.enqueue(
+                    PAYMENT_REMINDER_JOB, {"run_date": reminder_date}, dedupe_key=reminder_date
+                )
             if not worker.run_once():
                 stop.wait(settings.worker_poll_seconds)
     finally:
