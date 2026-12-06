@@ -23,10 +23,12 @@ export default defineConfig({
     {
       name: "phone-390",
       use: {
-        ...devices["iPhone 12"],
+        browserName: "chromium",
         viewport: { width: 390, height: 844 },
         hasTouch: true,
         isMobile: true,
+        deviceScaleFactor: 2,
+        userAgent: devices["iPhone 12"].userAgent,
       },
     },
   ],
