@@ -59,7 +59,7 @@ describe("categoryColor", () => {
     expect(list).not.toMatch(/--bz-hue-cyan/);
     expect(list).not.toMatch(/--bz-hue-red/);
     expect(list).not.toMatch(
-      /--bz-action|--bz-provisional|--bz-attention|--bz-blocking/,
+      /--bz-accent|--bz-provisional|--bz-accent|--bz-danger/,
     );
   });
 });

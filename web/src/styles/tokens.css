@@ -1,42 +1,65 @@
-/* Dark leads. Light overrides the same names one-for-one.
-   Surfaces step bg → bg-elevated → bg-card.
-   Older names (--bz-accent, --bz-positive, --bz-danger, --bz-surface,
-   --bz-text-hero / lg / md) stay as aliases. */
-
 :root {
   color-scheme: dark;
 
-  --bz-bg: #100f0f;
-  --bz-bg-elevated: #1c1b1a;
-  --bz-bg-card: #282726;
-  --bz-rail-bg: var(--bz-bg);
-  --bz-surface: var(--bz-bg-card);
-  --bz-surface-hover: #343331;
-  --bz-border: #343331;
-  --bz-border-strong: #403e3c;
+  --bz-bg: #0a0a0a;
+  --bz-bg-panel: #111111;
+  --bz-bg-raised: #171717;
+  --bz-bg-overlay: #1c1c1c;
+  --bz-bg-hover: rgba(255, 255, 255, 0.05);
+  --bz-bg-active: rgba(255, 255, 255, 0.08);
+  --bz-bg-inset: #0a0a0a;
 
-  --bz-text: #cecdc3;
-  --bz-muted: #878580;
+  --bz-border: #262626;
+  --bz-border-strong: #3a3a3a;
+  --bz-focus: #5abdac;
 
-  --bz-action: #cecdc3;
-  --bz-accent: var(--bz-action);
-  --bz-accent-dim: color-mix(
-    in srgb,
-    var(--bz-action) 16%,
-    var(--bz-bg-elevated)
-  );
-  --bz-on-accent: #100f0f;
-  --bz-confirmed: color-mix(in srgb, var(--bz-text) 55%, transparent);
-  --bz-positive: var(--bz-confirmed);
-  --bz-provisional: #c4a574;
-  --bz-attention: #6e8cae;
-  --bz-review-dot: var(--bz-attention);
-  --bz-blocking: #b85c58;
-  --bz-danger: var(--bz-blocking);
-  --bz-status-confirmed: var(--bz-confirmed);
-  --bz-status-provisional: var(--bz-provisional);
+  --bz-text: #ededed;
+  --bz-text-2: #a8a8a8;
+  --bz-text-3: #909090;
+  --bz-text-disabled: #5a5a5a;
+  --bz-on-accent: #0a0a0a;
 
-  /* Reserved category hues. Chips consume these next; named categories alias them. */
+  --bz-accent: #3aa99f;
+  --bz-accent-hover: #5abdac;
+  --bz-accent-pressed: #2f968d;
+  --bz-accent-fg: #5abdac;
+  --bz-accent-subtle: #101f1d;
+  --bz-accent-subtle-hover: #122f2c;
+  --bz-accent-border: #1c6c66;
+  --bz-accent-disabled-bg: #122f2c;
+  --bz-accent-disabled-fg: #4f7f79;
+
+  --bz-income: #3fb868;
+  --bz-income-solid: #3fb868;
+  --bz-income-bg: #17281d;
+  --bz-danger: #ff5d6c;
+  --bz-danger-solid: #ef4444;
+  --bz-danger-bg: #301818;
+  --bz-provisional: #f7b955;
+  --bz-provisional-solid: #f7b955;
+  --bz-provisional-bg: #31291b;
+  --bz-warning: #f76b15;
+  --bz-warning-solid: #f76b15;
+  --bz-warning-bg: #311e12;
+  --bz-success: #3fb868;
+  --bz-success-solid: #3fb868;
+  --bz-success-bg: #17281d;
+  --bz-spend: var(--bz-text);
+
+  --bz-chart-1: #3aa99f;
+  --bz-chart-1-fg: #5abdac;
+  --bz-chart-2: #6b6b6b;
+  --bz-chart-provisional: #f7b955;
+  --bz-chart-grid: #1f1f1f;
+  --bz-chart-axis: #909090;
+  --bz-chart-track: #1c1c1c;
+  --bz-chart-cursor: rgba(237, 237, 237, 0.24);
+  --bz-rank-1: #3aa99f;
+  --bz-rank-2: #2f968d;
+  --bz-rank-3: #24837b;
+  --bz-rank-4: #1c6c66;
+
+  /* Category hues: Flexoki 400 stops, unchanged. Identity only. */
   --bz-hue-red: #d14d41;
   --bz-hue-orange: #da702c;
   --bz-hue-yellow: #d0a215;
@@ -56,22 +79,24 @@
   --bz-cat-health: var(--bz-hue-green);
   --bz-cat-shopping: var(--bz-hue-purple);
   --bz-cat-gifts: var(--bz-hue-magenta);
-  --bz-cat-uncat: var(--bz-muted);
+  --bz-cat-uncat: var(--bz-text-3);
 
-  --bz-nav-hover: color-mix(in srgb, var(--bz-text) 6%, var(--bz-bg));
-  --bz-nav-active: color-mix(in srgb, var(--bz-text) 12%, var(--bz-bg));
-
-  --bz-overlay: color-mix(in srgb, #100f0f 62%, transparent);
-  --bz-shadow: 0 18px 48px color-mix(in srgb, #100f0f 45%, transparent);
-  --bz-card-shadow: none;
+  --bz-scrim: rgba(0, 0, 0, 0.6);
+  --bz-shadow: 0 16px 40px rgba(0, 0, 0, 0.6), 0 0 0 1px #3a3a3a;
 
   --bz-radius-control: 6px;
   --bz-radius-card: 8px;
   --bz-radius-pill: 999px;
+  --bz-radius-lg: 12px;
+
+  --bz-font:
+    "Geist Variable", ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --bz-mono:
+    "Geist Mono Variable", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --bz-nums: tabular-nums;
+
   --bz-radius-sm: var(--bz-radius-control);
   --bz-radius-md: var(--bz-radius-card);
-  --bz-radius-lg: 16px;
-
   --bz-space-1: 4px;
   --bz-space-2: 8px;
   --bz-space-3: 12px;
@@ -80,8 +105,6 @@
   --bz-space-6: 24px;
   --bz-space-8: 32px;
 
-  --bz-font: Inter, ui-sans-serif, system-ui, sans-serif;
-  --bz-nums: tabular-nums;
   --bz-text-display: 2.25rem;
   --bz-text-title: 1.25rem;
   --bz-text-body: 0.875rem;
@@ -102,41 +125,4 @@
   --bz-t-enter: 220ms;
   --bz-t-drawer: 240ms;
   --bz-press: 0.97;
-}
-
-:root[data-theme="light"] {
-  color-scheme: light;
-
-  --bz-bg: #e6e4d9;
-  --bz-bg-elevated: #f2f0e5;
-  --bz-bg-card: #fffcf0;
-  --bz-surface-hover: #e6e4d9;
-  --bz-border: #dad8ce;
-  --bz-border-strong: #cecdc3;
-
-  --bz-text: #100f0f;
-  --bz-muted: #6f6e69;
-
-  --bz-action: #100f0f;
-  --bz-on-accent: #fffcf0;
-  --bz-confirmed: color-mix(in srgb, var(--bz-text) 55%, transparent);
-  --bz-provisional: #8c6d3a;
-  --bz-attention: #3d5f86;
-  --bz-blocking: #8f3d3a;
-
-  --bz-hue-red: #af3029;
-  --bz-hue-orange: #bc5215;
-  --bz-hue-yellow: #ad8301;
-  --bz-hue-green: #66800b;
-  --bz-hue-lime: #5c7a32;
-  --bz-hue-blue: #205ea6;
-  --bz-hue-purple: #5e409d;
-  --bz-hue-magenta: #a02f6f;
-  --bz-hue-coral: #c03e35;
-  --bz-hue-amber: #cb6120;
-  --bz-hue-violet: #735eb5;
-  --bz-hue-pink: #b74583;
-
-  --bz-overlay: color-mix(in srgb, #100f0f 38%, transparent);
-  --bz-shadow: 0 18px 48px color-mix(in srgb, #100f0f 12%, transparent);
 }

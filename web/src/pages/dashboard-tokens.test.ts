@@ -15,8 +15,8 @@ describe("dashboard chart series", () => {
     for (const source of [overview, spending, charts, series]) {
       expect(source).not.toMatch(/#[0-9a-fA-F]{3,8}/);
     }
-    expect(series).toMatch(/var\(--bz-status-confirmed\)/);
-    expect(series).toMatch(/var\(--bz-status-provisional\)/);
+    expect(series).toMatch(/var\(--bz-chart-1\)/);
+    expect(series).toMatch(/var\(--bz-chart-provisional\)/);
     expect(series).toMatch(/variant: "soft"/);
   });
 
@@ -56,7 +56,7 @@ describe("overview bento chrome", () => {
   it("tints Attention only when the queue is open and keeps chart fills on tokens", () => {
     expect(overview).toMatch(/has-queue/);
     expect(screens).toMatch(
-      /\.bento-attention\.has-queue\s*\{[^}]*--bz-attention/,
+      /\.bento-attention\.has-queue\s*\{[^}]*--bz-accent/,
     );
     expect(screens).toMatch(/\.bento-figure\s*\{[^}]*--bz-text-display/);
     const bento = screens.slice(

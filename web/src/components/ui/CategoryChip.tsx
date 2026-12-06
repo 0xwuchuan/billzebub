@@ -19,7 +19,7 @@ export function CategoryChip({
   const label = name.trim() === "" ? "Uncategorized" : name;
   const muted = archived || label === "Uncategorized";
   const hueName = parentName ?? categoryPrimary(label);
-  const color = muted ? "var(--bz-muted)" : categoryColor(hueName);
+  const color = muted ? "var(--bz-text-3)" : categoryColor(hueName);
   const title =
     parentName != null && parentName !== ""
       ? `${parentName}${PATH_MARK}${label}`

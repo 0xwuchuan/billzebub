@@ -42,7 +42,6 @@ export function DitherBarChart({
 }) {
   const wrapRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const themeEpoch = useThemeEpoch();
   const [width, setWidth] = useState(0);
   const [hoverIndex, setHoverIndex] = useState<number | null>(null);
   const max = useMemo(
@@ -140,7 +139,7 @@ export function DitherBarChart({
         }
       });
     });
-  }, [data, height, hoverIndex, max, series, stacked, themeEpoch, width]);
+  }, [data, height, hoverIndex, max, series, stacked, width]);
 
   const hovered = hoverIndex === null ? null : (data[hoverIndex] ?? null);
   const accessibleSummary = data
@@ -232,7 +231,6 @@ export function DitherDonutChart({
   ariaLabel: string;
 }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const themeEpoch = useThemeEpoch();
   const total = data.reduce((sum, item) => sum + item.value, 0);
 
   useEffect(() => {
@@ -284,7 +282,7 @@ export function DitherDonutChart({
         context.fillRect(x, y, 1, 1);
       }
     }
-  }, [data, size, themeEpoch, total]);
+  }, [data, size, total]);
 
   return (
     <div className="dither-donut" role="img" aria-label={ariaLabel}>
@@ -345,27 +343,6 @@ function numericValue(value: string | number | undefined): number {
   return typeof value === "number" && Number.isFinite(value)
     ? Math.max(0, value)
     : 0;
-}
-
-function useThemeEpoch(): number {
-  const [epoch, setEpoch] = useState(0);
-  useEffect(() => {
-    if (typeof MutationObserver === "undefined") {
-      return;
-    }
-    const root = document.documentElement;
-    const observer = new MutationObserver(() => {
-      setEpoch((value) => value + 1);
-    });
-    observer.observe(root, {
-      attributes: true,
-      attributeFilter: ["data-theme"],
-    });
-    return () => {
-      observer.disconnect();
-    };
-  }, []);
-  return epoch;
 }
 
 function resolveCssColor(color: string): string {

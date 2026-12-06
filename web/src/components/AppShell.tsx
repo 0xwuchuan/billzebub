@@ -2,10 +2,8 @@ import { useEffect, useId, useState, type ReactNode } from "react";
 
 import type { FinancialAccount } from "../api";
 import { groupedAccounts } from "../lib/accounts";
-import type { Theme } from "../lib/theme";
 import type { Route, RoutePage } from "../lib/route";
 import { titleFor } from "../lib/route";
-import { ThemeToggle } from "./ThemeToggle";
 import { UserLabel } from "./UserLabel";
 import { Badge } from "./ui/Badge";
 import {
@@ -45,11 +43,9 @@ type AppShellProps = {
   proposedCount: number;
   accounts: FinancialAccount[];
   selectedAccountId: string;
-  theme: Theme;
   error: string | null;
   onNavigate: (page: RoutePage) => void;
   onSelectAccount: (accountId: string) => void;
-  onToggleTheme: () => void;
   children: ReactNode;
 };
 
@@ -61,11 +57,9 @@ export function AppShell({
   proposedCount,
   accounts,
   selectedAccountId,
-  theme,
   error,
   onNavigate,
   onSelectAccount,
-  onToggleTheme,
   children,
 }: AppShellProps) {
   const [navOpen, setNavOpen] = useState(false);
@@ -138,13 +132,11 @@ export function AppShell({
           accounts={accounts}
           current={route.page}
           selectedAccountId={selectedAccountId}
-          theme={theme}
           onNavigate={go}
           onSelectAccount={(accountId) => {
             setNavOpen(false);
             onSelectAccount(accountId);
           }}
-          onToggleTheme={onToggleTheme}
         />
       </aside>
       <div className="main">
@@ -165,9 +157,7 @@ export function AppShell({
             <p className="eyebrow">{periodLabel}</p>
             <h1>{titleFor(route.page)}</h1>
           </div>
-          <div className="topbar-actions">
-            <ThemeToggle theme={theme} onToggle={onToggleTheme} />
-          </div>
+          <div className="topbar-actions"></div>
         </header>
         <main className="stage" id="stage">
           {error !== null ? (
@@ -214,13 +204,11 @@ export function AppShell({
               accounts={accounts}
               current={route.page}
               selectedAccountId={selectedAccountId}
-              theme={theme}
               onNavigate={go}
               onSelectAccount={(accountId) => {
                 setNavOpen(false);
                 onSelectAccount(accountId);
               }}
-              onToggleTheme={onToggleTheme}
             />
           </nav>
         </>
@@ -235,20 +223,16 @@ function RailContent({
   accounts,
   current,
   selectedAccountId,
-  theme,
   onNavigate,
   onSelectAccount,
-  onToggleTheme,
 }: {
   dailyItems: NavItem[];
   settingsItem: NavItem;
   accounts: FinancialAccount[];
   current: RoutePage;
   selectedAccountId: string;
-  theme: Theme;
   onNavigate: (page: RoutePage) => void;
   onSelectAccount: (accountId: string) => void;
-  onToggleTheme: () => void;
 }) {
   const groups = groupedAccounts(accounts);
   return (
@@ -302,7 +286,6 @@ function RailContent({
           current={current}
           onNavigate={onNavigate}
         />
-        <ThemeToggle theme={theme} onToggle={onToggleTheme} />
       </div>
     </>
   );

@@ -30,6 +30,37 @@ function transaction(overrides: Partial<Transaction> = {}): Transaction {
 }
 
 describe("TxRow", () => {
+  it.each([
+    ["income", "12.34", true],
+    ["income", "-12.34", true],
+    ["refund", "-12.34", true],
+    ["reimbursement", "12.34", true],
+    ["expense", "12.34", false],
+    ["expense", "-12.34", false],
+    ["transfer", "12.34", false],
+  ] as const)(
+    "colours %s with amount %s by direction (kind), independent of sign",
+    (kind, amount, income) => {
+      const { container } = render(
+        <TxRow
+          transaction={transaction({
+            kind,
+            posted_amount: { amount, currency: "SGD" },
+          })}
+          onOpen={() => undefined}
+        />,
+      );
+      const figure = container.querySelector(".tx-amount");
+      expect(figure?.classList.contains("is-income")).toBe(income);
+      expect(container.querySelector(".tx-row")).not.toHaveClass("is-income");
+      if (kind !== "transfer") {
+        expect(figure).toHaveTextContent(
+          amount.startsWith("-") ? "−SGD" : "+SGD",
+        );
+      }
+    },
+  );
+
   it("shows the category chip and Provisional together for a claim-only row", () => {
     const provisional = transaction({
       counterparty: "Synthetic Wallet Merchant",
