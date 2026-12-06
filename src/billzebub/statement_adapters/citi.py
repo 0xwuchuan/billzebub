@@ -21,7 +21,13 @@ from billzebub.statement_adapters.monopoly import (
     MonopolyStatementMetadata,
     MonopolyStatementSelection,
 )
-from billzebub.statement_adapters.payment_metadata import check_balance, optional_amount
+from billzebub.statement_adapters.payment_metadata import (
+    check_balance,
+    labeled_date_ranges,
+    labeled_values,
+    optional_amount,
+    row_amount,
+)
 from billzebub.statement_extraction import StatementAdapterError
 
 logger = logging.getLogger(__name__)
@@ -162,7 +168,7 @@ def citi_credit_card_adapter(*, bank: type[Any] = _CitiCreditBank) -> MonopolySt
     """Build the versioned Citi adapter used by the worker registry."""
     return MonopolyStatementAdapter(
         key="citi-credit-card",
-        adapter_version="citi-credit-6",
+        adapter_version="citi-credit-7",
         institution="citi",
         definition=MonopolyAdapterDefinition(
             bank=bank,
@@ -205,6 +211,9 @@ def _metadata(
     )
     period_start = _cycle_start(statement_date)
     account_digest = hashlib.sha256(account_number.encode()).hexdigest()[:16]
+    payment_due_date = _payment_due_date(lines)
+    if payment_due_date == statement_date:
+        logger.warning("statement payment_due_date equals the statement date; check the cycle end")
     return MonopolyStatementMetadata(
         statement_identity=f"citi:{statement_date.isoformat()}:{account_digest}",
         account_identifier=account_number[-4:],
@@ -214,8 +223,8 @@ def _metadata(
         currency="SGD",
         opening_balance_text=opening_balance,
         closing_balance_text=closing_balance,
-        payment_due_date=_payment_due_date(lines),
-        minimum_due=_minimum_due(lines),
+        payment_due_date=payment_due_date,
+        minimum_due=_minimum_due(lines, account_number[-4:]),
         amount_past_due=optional_amount(lines, r"AMOUNT\s+PAST\s+DUE", "amount_past_due"),
     )
 
@@ -264,6 +273,8 @@ def _fallback_statement_date(statement: Any, lines: list[str]) -> date | None:
     for found in (
         _labeled_statement_dates(lines),
         _statement_period_ends(lines),
+        _stacked_statement_dates(lines),
+        _stacked_statement_period_ends(lines),
     ):
         resolved = _one_date(found)
         if resolved is not None:
@@ -350,8 +361,28 @@ def _statement_period_ends(lines: list[str]) -> tuple[date, ...]:
     return tuple(found)
 
 
+def _stacked_statement_dates(lines: list[str]) -> tuple[date, ...]:
+    """Statement Date printed as a table header or stacked label with its value elsewhere."""
+    found: list[date] = []
+    for value in labeled_values(lines, r"Statement\s+Date", "date"):
+        if isinstance(value, date) and value not in found:
+            found.append(value)
+    return tuple(found)
+
+
+def _stacked_statement_period_ends(lines: list[str]) -> tuple[date, ...]:
+    found: list[date] = []
+    for _start, end in labeled_date_ranges(lines, r"(?:Statement|Billing)\s+(?:Period|Cycle)"):
+        if end not in found:
+            found.append(end)
+    return tuple(found)
+
+
 def _payment_due_dates(lines: list[str]) -> tuple[date, ...]:
     found: list[date] = []
+    for value in labeled_values(lines, r"Payment\s+Due\s+Date", "date"):
+        if isinstance(value, date) and value not in found:
+            found.append(value)
     for index, line in enumerate(lines):
         if _TWO_COLUMN_LABEL_PATTERN.search(line) and index + 1 < len(lines):
             pair = _TWO_DATES_PATTERN.search(lines[index + 1])
@@ -772,7 +803,23 @@ def _payment_due_date(lines: list[str]) -> date | None:
     return dates[0] if dates else None
 
 
-def _minimum_due(lines: list[str]) -> Decimal | None:
-    return optional_amount(
-        lines, r"(?:Total\s+)?Minimum\s+(?:Payment(?:\s+Due)?|Amount\s+Due)", "minimum_due"
-    )
+_MINIMUM_LABEL = r"Minimum\s+(?:Payment(?:\s+Due)?|Amount\s+Due)"
+
+
+def _minimum_due(lines: list[str], last4: str) -> Decimal | None:
+    """This card's row in the payment-slip table, else the statement's minimum payment label.
+
+    A combined statement prints one slip row per card and a statement-level
+    ``Total Minimum Payment`` that covers all of them. When the slip has rows
+    but none is this card's, the total is not this card's minimum, so it is
+    left null rather than borrowed.
+    """
+    own_row = re.compile(rf"(?<![\dXx*])(?:[\dXx*]{{4}}[\s-]*){{3}}{re.escape(last4)}(?!\d)")
+    any_row = re.compile(r"(?<![\dXx*])(?:[\dXx*]{4}[\s-]*){3}\d{4}(?!\d)")
+    from_card_row, saw_other_cards = row_amount(lines, _MINIMUM_LABEL, own_row, any_row)
+    if from_card_row is not None:
+        return from_card_row
+    if saw_other_cards:
+        logger.warning("statement minimum_due is not printed for this card; leaving it null")
+        return None
+    return optional_amount(lines, _MINIMUM_LABEL, "minimum_due")

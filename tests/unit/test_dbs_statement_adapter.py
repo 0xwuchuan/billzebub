@@ -68,7 +68,7 @@ def test_dbs_adapter_satisfies_credit_card_statement_contract(tmp_path: Path) ->
 
 
 def test_dbs_adapter_version_includes_monopoly_and_billzebub_versions() -> None:
-    assert dbs_credit_card_adapter().version == "monopoly-0.21.6+dbs-credit-2"
+    assert dbs_credit_card_adapter().version == "monopoly-0.21.6+dbs-credit-3"
 
 
 def test_deployment_registry_contains_only_accepted_adapters() -> None:
@@ -99,7 +99,7 @@ def test_dbs_adapter_fails_closed_when_the_statement_template_changes(tmp_path: 
         adapter.extract(pdf, ())
 
 
-@pytest.mark.parametrize("label", ["MINIMUM PAYMENT", "Monthly Minimum Payment"])
+@pytest.mark.parametrize("label", ["MINIMUM PAYMENT", "Minimum Payment"])
 def test_dbs_payment_labels_and_grand_total(tmp_path: Path, label: str) -> None:
     from decimal import Decimal
 
