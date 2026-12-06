@@ -17,6 +17,11 @@ from billzebub.statement_adapters.monopoly import (
     MonopolyStatementMetadata,
     MonopolyStatementSelection,
 )
+from billzebub.statement_adapters.payment_metadata import (
+    check_balance,
+    optional_amount,
+    optional_due_date,
+)
 from billzebub.statement_extraction import StatementAdapterError
 
 _AMOUNT = r"(?P<amount>\(?\s*\d{1,3}(?:,\d{3})*\.\d+\s*\)?)(?:\s*(?P<polarity>CR|DR|DB|\+|-))?"
@@ -46,7 +51,7 @@ def dbs_credit_card_adapter(*, bank: type[Any] = Dbs) -> MonopolyStatementAdapte
     """Build the versioned DBS adapter used by the worker registry."""
     return MonopolyStatementAdapter(
         key="dbs-credit-card",
-        adapter_version="dbs-credit-1",
+        adapter_version="dbs-credit-2",
         institution="dbs",
         definition=MonopolyAdapterDefinition(
             bank=bank,
@@ -83,6 +88,10 @@ def _metadata(statement: Any) -> MonopolyStatementMetadata:
         "opening_balance",
     )
     closing_balance = _single_balance(lines, _CLOSING_BALANCE_PATTERN, "closing_balance")
+    check_balance(
+        closing_balance,
+        optional_amount(lines, r"GRAND\s+TOTAL\s+FOR\s+ALL\s+CARD\s+ACCOUNTS", "closing_balance"),
+    )
     period_start = _cycle_start(statement_date)
     account_digest = hashlib.sha256(account_identifier.encode()).hexdigest()[:16]
     return MonopolyStatementMetadata(
@@ -94,6 +103,8 @@ def _metadata(statement: Any) -> MonopolyStatementMetadata:
         currency="SGD",
         opening_balance_text=opening_balance,
         closing_balance_text=closing_balance,
+        payment_due_date=optional_due_date(lines, r"PAYMENT\s+DUE\s+DATE"),
+        minimum_due=optional_amount(lines, r"(?:Monthly\s+)?MINIMUM\s+PAYMENT", "minimum_due"),
     )
 
 

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import calendar
 import hashlib
+import logging
 import re
 from dataclasses import dataclass
 from datetime import date, timedelta
@@ -23,8 +24,11 @@ from billzebub.statement_adapters.monopoly import (
     MonopolyStatementMetadata,
     MonopolyStatementSelection,
 )
+from billzebub.statement_adapters.payment_metadata import optional_amount, optional_due_date
 from billzebub.statement_adapters.uob_ref_no import strip_uob_statement_ref_no
 from billzebub.statement_extraction import StatementAdapterError
+
+logger = logging.getLogger(__name__)
 
 _AMOUNT = r"(?P<amount>\(?\s*\d+(?:,\d{3})*\.\d+\s*\)?)(?:\s*(?P<polarity>CR|DR|DB|\+|-))?"
 _CARD_PATTERN = re.compile(r"(?<!\d)(?P<card>(?:\d{4}-){3}\d{4})(?!\d)")
@@ -70,7 +74,7 @@ def uob_credit_card_adapter(*, bank: type[Any] = Uob) -> MonopolyStatementAdapte
     """Build the versioned UOB adapter used by the worker registry."""
     return MonopolyStatementAdapter(
         key="uob-credit-card",
-        adapter_version="uob-credit-2",
+        adapter_version="uob-credit-3",
         institution="uob",
         definition=MonopolyAdapterDefinition(
             bank=bank,
@@ -115,7 +119,10 @@ def _selection(
         "opening_balance",
     )
     closing_balance = _single_balance(lines, _CLOSING_BALANCE_PATTERN, "closing_balance")
+    facts = _payment_facts(statement, section.card_number[-4:], len(sections))
     account_digest = hashlib.sha256(section.card_number.encode()).hexdigest()[:16]
+    if facts.amount_to_pay is not None and Decimal(closing_balance) != facts.amount_to_pay:
+        logger.warning("amount_to_pay differs from closing_balance")
     metadata = MonopolyStatementMetadata(
         statement_identity=f"uob:{statement_date.isoformat()}:{account_digest}",
         account_identifier=section.card_number[-4:],
@@ -125,11 +132,72 @@ def _selection(
         currency="SGD",
         opening_balance_text=opening_balance,
         closing_balance_text=closing_balance,
+        payment_due_date=facts.due_date,
+        minimum_due=facts.minimum_due,
+        amount_to_pay=facts.amount_to_pay,
     )
     return MonopolyStatementSelection(
         metadata=metadata,
         includes_line=section.includes,
     )
+
+
+@dataclass(frozen=True, slots=True)
+class _PaymentFacts:
+    due_date: date | None
+    minimum_due: Decimal | None
+    amount_to_pay: Decimal | None
+
+
+_TABLE_CARD = re.compile(r"(?<!\d)((?:\d{4}-){3}\d{4})(?!\d)")
+_TABLE_AMOUNT = re.compile(r"(?<![.\d])(\d{1,3}(?:,\d{3})*\.\d{2})(?![.\d])")
+_TABLE_STOP = re.compile(
+    r"Description of Transaction|Payment Advice|REWARDS POINTS",
+    re.IGNORECASE,
+)
+
+
+def _all_lines(statement: Any) -> list[str]:
+    return [line for page in statement.pages for line in page.lines]
+
+
+def _payment_facts(statement: Any, last4: str, card_count: int) -> _PaymentFacts:
+    lines = _all_lines(statement)
+    due_date = optional_due_date(lines, r"Due\s+Date") or optional_due_date(
+        lines, r"Please\s+pay\s+by"
+    )
+    from_summary = _card_rows(lines, r"Amount\s+to\s+Pay\s+SGD")
+    from_slip = _card_rows(lines, r"ACCOUNT\s+NUMBERS")
+    row = from_summary.get(last4) or from_slip.get(last4)
+    amount = row[0] if row else None
+    minimum = row[1] if row else None
+    if row is None and card_count == 1:
+        amount = optional_amount(lines, r"Amount\s+to\s+Pay", "amount_to_pay")
+        minimum = optional_amount(lines, r"Minimum\s+Payment", "minimum_due")
+    return _PaymentFacts(due_date=due_date, minimum_due=minimum, amount_to_pay=amount)
+
+
+def _card_rows(lines: list[str], header: str) -> dict[str, tuple[Decimal, Decimal]]:
+    found: dict[str, tuple[Decimal, Decimal]] = {}
+    in_table = False
+    pattern = re.compile(header, re.IGNORECASE)
+    for line in lines:
+        if pattern.search(line):
+            in_table = True
+            continue
+        if not in_table:
+            continue
+        if _TABLE_STOP.search(line):
+            in_table = False
+            continue
+        card = _TABLE_CARD.search(line)
+        if card is None:
+            continue
+        amounts = [Decimal(value.replace(",", "")) for value in _TABLE_AMOUNT.findall(line)]
+        if len(amounts) < 2:
+            continue
+        found.setdefault(card.group(1)[-4:], (amounts[0], amounts[1]))
+    return found
 
 
 def _account_identifiers(statement: Any) -> tuple[str, ...]:
@@ -153,7 +221,7 @@ def _sections(statement: Any) -> tuple[_Section, ...]:
             marker_line, card_number = prior_markers[-1]
             if line_number - marker_line > 10:
                 raise StatementAdapterError("account_section_marker_missing")
-            header_markers.append((page_number, line_number, card_number))
+            header_markers.append((page_number, marker_line, card_number))
 
     starts: list[tuple[int, int, str]] = []
     for marker in header_markers:

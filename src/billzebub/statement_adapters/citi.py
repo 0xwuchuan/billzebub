@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import calendar
 import hashlib
+import logging
 import re
 from collections.abc import Callable
 from dataclasses import replace
@@ -20,7 +21,10 @@ from billzebub.statement_adapters.monopoly import (
     MonopolyStatementMetadata,
     MonopolyStatementSelection,
 )
+from billzebub.statement_adapters.payment_metadata import check_balance, optional_amount
 from billzebub.statement_extraction import StatementAdapterError
+
+logger = logging.getLogger(__name__)
 
 _AMOUNT = r"(?P<amount>\(?\s*\d+(?:,\d{3})*\.\d+\s*\)?)(?:\s*(?P<polarity>CR|DR|DB|\+|-))?"
 _ACCOUNT_BALANCE_PATTERN = re.compile(
@@ -158,7 +162,7 @@ def citi_credit_card_adapter(*, bank: type[Any] = _CitiCreditBank) -> MonopolySt
     """Build the versioned Citi adapter used by the worker registry."""
     return MonopolyStatementAdapter(
         key="citi-credit-card",
-        adapter_version="citi-credit-5",
+        adapter_version="citi-credit-6",
         institution="citi",
         definition=MonopolyAdapterDefinition(
             bank=bank,
@@ -193,6 +197,7 @@ def _metadata(
     statement_date = _statement_date(statement, lines)
     account_number = _account_number(statement, lines, expected_account_identifier)
     closing_balance = _account_balance(lines, account_number)
+    check_balance(closing_balance, optional_amount(lines, r"Current\s+Balance", "closing_balance"))
     opening_balance = _single_balance(
         lines,
         statement.config.prev_balance_pattern,
@@ -209,6 +214,9 @@ def _metadata(
         currency="SGD",
         opening_balance_text=opening_balance,
         closing_balance_text=closing_balance,
+        payment_due_date=_payment_due_date(lines),
+        minimum_due=_minimum_due(lines),
+        amount_past_due=optional_amount(lines, r"AMOUNT\s+PAST\s+DUE", "amount_past_due"),
     )
 
 
@@ -245,21 +253,25 @@ def _fallback_statement_date(statement: Any, lines: list[str]) -> date | None:
     two-column header whose dates sit on the following line. A statement-period
     range is next: dateparser rejects ``12 Feb 2026 - 11 Mar 2026``, which is
     the March PremierMiles shape, and the range end is the cycle end.
-    Payment Due Date remains the anchor when those are absent. ``---`` is a
-    blank due date, not a parsed date and not an ambiguous candidate. A filename
-    month and year uses the last day of that month. Transaction dates are used
-    only when one printed year places every transaction inside a 35-day cycle.
-    A zero-total statement with no transactions then uses one printed
-    ``Month YYYY`` as that month's last day.
+    Payment Due Date remains the cycle anchor when those are absent, and is
+    also stored as ``payment_due_date``. A warning names the field only. ``---``
+    is a blank due date, not a parsed date and not an ambiguous candidate. A
+    filename month and year uses the last day of that month. Transaction dates
+    are used only when one printed year places every transaction inside a
+    35-day cycle. A zero-total statement with no transactions then uses one
+    printed ``Month YYYY`` as that month's last day.
     """
     for found in (
         _labeled_statement_dates(lines),
         _statement_period_ends(lines),
-        _payment_due_dates(lines),
     ):
         resolved = _one_date(found)
         if resolved is not None:
             return resolved
+    due_date = _one_date(_payment_due_dates(lines))
+    if due_date is not None:
+        logger.warning("statement_date derived from payment_due_date")
+        return due_date
     filename_date = _filename_statement_date(getattr(statement, "file_path", None))
     if filename_date is not None:
         return filename_date
@@ -341,6 +353,12 @@ def _statement_period_ends(lines: list[str]) -> tuple[date, ...]:
 def _payment_due_dates(lines: list[str]) -> tuple[date, ...]:
     found: list[date] = []
     for index, line in enumerate(lines):
+        if _TWO_COLUMN_LABEL_PATTERN.search(line) and index + 1 < len(lines):
+            pair = _TWO_DATES_PATTERN.search(lines[index + 1])
+            if pair is not None:
+                parsed_pair = _parse_date_text(pair.group("second"))
+                if parsed_pair is not None and parsed_pair not in found:
+                    found.append(parsed_pair)
         match = _PAYMENT_DUE_DATE_PATTERN.search(line)
         parsed = _parse_date_text(match.group("due")) if match is not None else None
         if parsed is None and _PAYMENT_DUE_LABEL_PATTERN.search(line) and index + 1 < len(lines):
@@ -744,3 +762,17 @@ def _kind_hint(description: str, polarity: str | None) -> str:
     if _CASH_PATTERN.search(description):
         return "cash_withdrawal"
     return "expense"
+
+
+def _payment_due_date(lines: list[str]) -> date | None:
+    dates = _payment_due_dates(lines)
+    if len(dates) > 1:
+        logger.warning("statement payment_due_date ambiguous; leaving it null")
+        return None
+    return dates[0] if dates else None
+
+
+def _minimum_due(lines: list[str]) -> Decimal | None:
+    return optional_amount(
+        lines, r"(?:Total\s+)?Minimum\s+(?:Payment(?:\s+Due)?|Amount\s+Due)", "minimum_due"
+    )

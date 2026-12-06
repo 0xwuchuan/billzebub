@@ -10,6 +10,7 @@ from uuid import UUID
 
 from sqlalchemy import (
     ARRAY,
+    CHAR,
     BigInteger,
     Boolean,
     CheckConstraint,
@@ -294,6 +295,9 @@ class Extraction(Base):
     statement_currency: Mapped[str | None] = mapped_column(String(3))
     opening_balance: Mapped[Decimal | None] = mapped_column(Numeric())
     closing_balance: Mapped[Decimal | None] = mapped_column(Numeric())
+    payment_due_date: Mapped[date | None] = mapped_column(Date)
+    amount_past_due: Mapped[Decimal | None] = mapped_column(Numeric())
+    minimum_due: Mapped[Decimal | None] = mapped_column(Numeric())
     candidate_row_count: Mapped[int | None] = mapped_column(Integer)
     claim_count: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("0"))
     candidate_hash: Mapped[str | None] = mapped_column(String(64))
@@ -1284,3 +1288,94 @@ class MerchantMemoryExclusion(Base):
     __table_args__ = (
         CheckConstraint("length(btrim(normalized_key)) > 0", name="normalized_key_present"),
     )
+
+
+class CardPaymentConfig(Base):
+    __tablename__ = "card_payment_config"
+
+    financial_account_id: Mapped[UUID] = mapped_column(
+        PostgresUUID(as_uuid=True),
+        ForeignKey("financial_account.id", ondelete="RESTRICT"),
+        primary_key=True,
+    )
+    network: Mapped[str | None] = mapped_column(String(20))
+    colour: Mapped[str | None] = mapped_column(String(32))
+    statement_close_day: Mapped[int | None] = mapped_column(Integer)
+    due_rule_kind: Mapped[str | None] = mapped_column(String(32))
+    due_day_of_month: Mapped[int | None] = mapped_column(Integer)
+    due_days_after_close: Mapped[int | None] = mapped_column(Integer)
+    reminders_enabled: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))
+    remind_on_due_day: Mapped[bool] = mapped_column(Boolean, server_default=text("true"))
+    remind_when_overdue: Mapped[bool] = mapped_column(Boolean, server_default=text("true"))
+    reminder_lead_days: Mapped[list[int]] = mapped_column(
+        ARRAY(Integer), server_default=text("'{5,1}'")
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+    __table_args__ = (
+        CheckConstraint("statement_close_day BETWEEN 1 AND 31", name="close_day_valid"),
+        CheckConstraint("due_day_of_month BETWEEN 1 AND 31", name="due_day_valid"),
+        CheckConstraint("due_days_after_close >= 0", name="days_after_close_valid"),
+        CheckConstraint(
+            "due_rule_kind IN ('fixed_day', 'days_after_close')", name="due_rule_known"
+        ),
+    )
+
+
+class PaymentDue(Base):
+    __tablename__ = "payment_due"
+
+    id: Mapped[UUID] = mapped_column(PostgresUUID(as_uuid=True), primary_key=True, default=uuid7)
+    financial_account_id: Mapped[UUID] = mapped_column(
+        PostgresUUID(as_uuid=True), ForeignKey("financial_account.id", ondelete="RESTRICT")
+    )
+    cycle_key: Mapped[date] = mapped_column(Date)
+    due_date: Mapped[date] = mapped_column(Date)
+    statement_balance: Mapped[Decimal | None] = mapped_column(Numeric())
+    minimum_due: Mapped[Decimal | None] = mapped_column(Numeric())
+    currency: Mapped[str] = mapped_column(CHAR(3))
+    due_date_manual: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))
+    amount_manual: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))
+    paid_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    paid_amount: Mapped[Decimal | None] = mapped_column(Numeric())
+    extraction_id: Mapped[UUID | None] = mapped_column(
+        PostgresUUID(as_uuid=True), ForeignKey("extraction.id", ondelete="RESTRICT")
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+    __table_args__ = (UniqueConstraint("financial_account_id", "cycle_key"),)
+
+
+class PushSubscription(Base):
+    __tablename__ = "push_subscription"
+
+    id: Mapped[UUID] = mapped_column(PostgresUUID(as_uuid=True), primary_key=True, default=uuid7)
+    endpoint: Mapped[str] = mapped_column(Text, unique=True)
+    p256dh: Mapped[str] = mapped_column(Text)
+    auth: Mapped[str] = mapped_column(Text)
+    user_agent: Mapped[str | None] = mapped_column(Text)
+    last_success_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    disabled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class PushSendLog(Base):
+    __tablename__ = "push_send_log"
+
+    id: Mapped[UUID] = mapped_column(PostgresUUID(as_uuid=True), primary_key=True, default=uuid7)
+    payment_due_id: Mapped[UUID] = mapped_column(
+        PostgresUUID(as_uuid=True), ForeignKey("payment_due.id", ondelete="RESTRICT")
+    )
+    slot: Mapped[str] = mapped_column(String(32))
+    due_date: Mapped[date] = mapped_column(Date)
+    run_date: Mapped[date] = mapped_column(Date)
+    sent_count: Mapped[int] = mapped_column(Integer, server_default=text("0"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (UniqueConstraint("payment_due_id", "slot"),)

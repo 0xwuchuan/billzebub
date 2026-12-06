@@ -99,3 +99,30 @@ Schedule `scripts/nas/backup.sh` once daily with Synology Task Scheduler. It rea
 Run `scripts/nas/restore-drill.sh` after the first backup and periodically thereafter. It restores the newest dump into an isolated, network-disabled disposable PostgreSQL container and verifies the Alembic history without printing private database contents.
 
 Configure Synology Hyper Backup to back up the private artifact store, logical backup directory, and secret directory. Its destination and encryption configuration are owner-controlled and outside this repository.
+
+### Card payment Web Push
+
+Generate VAPID keys once on the host using `vapid --gen` (from py-vapid),
+from a private directory outside the repository with `umask 077`. Keep the
+private PEM file mode `0600` and mount it read-only under `/run/secrets` in the
+worker. Configure these variables for the API and worker:
+
+- `BILLZEBUB_VAPID_PUBLIC_KEY`: the generated URL-safe public application key.
+- `BILLZEBUB_VAPID_PRIVATE_KEY_FILE`: the private PEM path under `/run/secrets`.
+- `BILLZEBUB_VAPID_CONTACT`: a `mailto:` contact for the VAPID claim.
+
+No private key value belongs in compose environment variables or logs. Missing
+key configuration disables push. `BILLZEBUB_REMINDER_HOUR` defaults to 9 in
+Asia/Singapore. The worker needs HTTPS egress to the push service. The static
+build serves `public/sw.js` at `/sw.js`; browser registration is added separately.
+
+The payment metadata adapters are `citi-credit-6`, `dbs-credit-2`, and
+`uob-credit-3` (with the existing Monopoly version prefix). Citi also stores
+optional amount past due on the Extraction; UOB scopes payment facts to each
+card in a combined statement.
+
+Preview the latest statement per card with `billzebub statements reextract-latest
+--all`, or use `--account <id>` for one card. Add `--apply` to use the existing
+re-extraction path. Already accepted statements retain the existing reprocess
+review requirement; excluded failures retain their audit/reconciliation flow.
+The default dry-run only reads and prints the selected artifact and versions.

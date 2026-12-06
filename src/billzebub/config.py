@@ -49,6 +49,10 @@ class Settings(BaseSettings):
     apple_wallet_timezone: str | None = None
     apple_wallet_max_bytes: int = Field(default=16 * 1024, gt=0, le=1024 * 1024)
     web_root: Path | None = None
+    vapid_public_key: str | None = None
+    vapid_private_key_file: Path | None = None
+    vapid_contact: str = "mailto:owner@localhost"
+    reminder_hour: int = Field(default=9, ge=0, le=23)
     jev_model: str = DEFAULT_MODEL
     jev_min_confidence: Decimal = DEFAULT_MIN_CONFIDENCE
     jev_timeout_seconds: float = Field(default=DEFAULT_TIMEOUT_SECONDS, gt=0, le=120)
@@ -60,7 +64,7 @@ class Settings(BaseSettings):
     def resolve_runtime_path(cls, value: Path) -> Path:
         return value.expanduser().resolve()
 
-    @field_validator("database_url_file", "web_root")
+    @field_validator("database_url_file", "web_root", "vapid_private_key_file")
     @classmethod
     def resolve_optional_runtime_path(cls, value: Path | None) -> Path | None:
         return value.expanduser().absolute() if value is not None else None
