@@ -37,9 +37,9 @@ describe("UpcomingStrip", () => {
 
   it("shows the four empty states", () => {
     const cases = [
-      ["empty-accounts", "No cards yet"],
-      ["no-rule", "No due dates yet"],
-      ["all-paid", "You're all paid up"],
+      ["empty-accounts", "Add a card to track payment due dates"],
+      ["no-rule", "Set a due date for"],
+      ["all-paid", "All card payments paid up"],
       ["none-upcoming", "Nothing due in the next 14 days"],
     ] as const;
     for (const [shot, copy] of cases) {
@@ -53,11 +53,9 @@ describe("UpcomingStrip", () => {
           onMarkPaid={vi.fn()}
         />,
       );
+      expect(screen.getByText(new RegExp(copy))).toBeInTheDocument();
       if (shot === "all-paid") {
-        // Paid cells stay visible until the cycle rolls.
-        expect(screen.getAllByText(/Paid /).length).toBeGreaterThan(0);
-      } else {
-        expect(screen.getByText(copy)).toBeInTheDocument();
+        expect(screen.queryByText("Paid 1 Dec")).not.toBeInTheDocument();
       }
       unmount();
     }

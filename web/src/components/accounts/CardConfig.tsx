@@ -5,28 +5,43 @@ import {
   useRef,
   useState,
   type FormEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
 } from "react";
 
-import type { CardPaymentConfig, FinancialAccount } from "../../api";
-import { useBackgroundInert } from "../../hooks/useBackgroundInert";
-import { useDialogFocus } from "../../hooks/useDialogFocus";
+import type {
+  CardPaymentConfig,
+  FinancialAccount,
+  StatementAdapter,
+} from "../../api";
+import { ApiError } from "../../api";
+import { isBareKey } from "../../lib/bareKey";
 import {
   AUTO_COLOURS,
   DEFAULT_LEAD_DAYS,
   LEAD_PRESETS,
   NETWORKS,
+  autoColourForSlug,
+  daysBetween,
   defaultCardPayment,
   last4Label,
+  maskLast4,
   previewNextDue,
   reminderSummary,
+  sourceLabel,
+  type CardColour,
 } from "../../lib/cardDue";
-import { dayMonthLabel } from "../../lib/labels";
+import { dayMonthLabel, isoDate, weekdayDayMonth } from "../../lib/labels";
 import { Button } from "../ui/Button";
-import { CloseIcon } from "../icons";
+import { AccountsOverlay } from "./AccountsOverlay";
+import { cardFaceVars } from "../../lib/cardFaceStyle";
+import { CardFace } from "./CardFace";
 
 export type CardConfigDraft = {
   display_name: string;
+  institution: string;
   last4: string;
+  adapter_key: string;
+  identifier: string;
   active: boolean;
   network: string;
   colour: string;
@@ -40,11 +55,34 @@ export type CardConfigDraft = {
   reminder_lead_days: number[];
 };
 
-function draftFromAccount(account: FinancialAccount): CardConfigDraft {
+function draftFromAccount(account: FinancialAccount | null): CardConfigDraft {
+  if (account === null) {
+    return {
+      display_name: "",
+      institution: "",
+      last4: "",
+      adapter_key: "",
+      identifier: "",
+      active: true,
+      network: "",
+      colour: "auto",
+      due_rule_kind: null,
+      due_day_of_month: "",
+      statement_close_day: "",
+      due_days_after_close: "",
+      reminders_enabled: true,
+      remind_on_due_day: true,
+      remind_when_overdue: true,
+      reminder_lead_days: [...DEFAULT_LEAD_DAYS],
+    };
+  }
   const rule = account.card_payment ?? defaultCardPayment();
   return {
     display_name: account.display_name,
+    institution: account.institution,
     last4: account.last4 ?? "",
+    adapter_key: account.statement_adapter_key ?? "",
+    identifier: "",
     active: account.active,
     network: rule.network ?? "",
     colour: rule.colour ?? "auto",
@@ -67,8 +105,70 @@ function draftFromAccount(account: FinancialAccount): CardConfigDraft {
   };
 }
 
+function parseDay(value: string): number | null {
+  if (value.trim() === "") {
+    return null;
+  }
+  const n = Number(value);
+  return Number.isInteger(n) ? n : Number.NaN;
+}
+
+function validateDraft(
+  draft: CardConfigDraft,
+  mode: "add" | "edit",
+): Record<string, string> {
+  const errors: Record<string, string> = {};
+  if (draft.display_name.trim() === "") {
+    errors.display_name = "Name is required.";
+  }
+  const digits = draft.last4.replace(/\D/g, "");
+  if (draft.last4.trim() !== "" && digits.length !== 4) {
+    errors.last4 = "Last 4 must be four digits.";
+  }
+  if (mode === "add" && draft.adapter_key === "" && draft.institution === "") {
+    errors.adapter_key = "Pick an issuer or adapter.";
+  }
+  const closeDay = parseDay(draft.statement_close_day);
+  if (
+    closeDay !== null &&
+    (Number.isNaN(closeDay) || closeDay < 1 || closeDay > 31)
+  ) {
+    errors.statement_close_day = "Close day must be between 1 and 31.";
+  }
+  const dueDay = parseDay(draft.due_day_of_month);
+  if (dueDay !== null && (Number.isNaN(dueDay) || dueDay < 1 || dueDay > 31)) {
+    errors.due_day_of_month = "Due day must be between 1 and 31.";
+  }
+  const after = parseDay(draft.due_days_after_close);
+  if (after !== null && (Number.isNaN(after) || after < 0 || after > 60)) {
+    errors.due_days_after_close = "Days after close must be between 0 and 60.";
+  }
+  if (draft.due_rule_kind === "fixed_day" && dueDay === null) {
+    errors.due_day_of_month = "Pick a due day.";
+  }
+  if (draft.due_rule_kind === "days_after_close") {
+    if (closeDay === null) {
+      errors.statement_close_day = "Set the statement close day.";
+    }
+    if (after === null) {
+      errors.due_days_after_close = "Set the number of days after close.";
+    }
+  }
+  return errors;
+}
+
+function slugFromName(name: string): string {
+  const slug = name
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  return slug === "" ? "card" : slug;
+}
+
 export function CardConfig({
   account,
+  adapters = [],
   open,
   narrow,
   subscribed,
@@ -77,8 +177,10 @@ export function CardConfig({
   onOpenNotifications,
   onOpenWalletAliases,
   onSave,
+  onCreate,
 }: {
-  account: FinancialAccount;
+  account: FinancialAccount | null;
+  adapters?: StatementAdapter[];
   open: boolean;
   narrow: boolean;
   subscribed: boolean;
@@ -86,24 +188,45 @@ export function CardConfig({
   onClose: () => void;
   onOpenNotifications: () => void;
   onOpenWalletAliases: () => void;
-  onSave: (account: FinancialAccount, draft: CardConfigDraft) => Promise<void>;
+  onSave?: (account: FinancialAccount, draft: CardConfigDraft) => Promise<void>;
+  onCreate?: (draft: CardConfigDraft) => Promise<void>;
 }) {
   const titleId = useId();
-  const panelRef = useRef<HTMLDivElement>(null);
-  const [draft, setDraft] = useState(() => draftFromAccount(account));
+  const nameRef = useRef<HTMLInputElement>(null);
+  const initial = useMemo(() => draftFromAccount(account), [account]);
+  const [draft, setDraft] = useState(initial);
   const [saving, setSaving] = useState(false);
+  const [errors, setErrors] = useState<Record<string, string>>({});
+  const [serverError, setServerError] = useState<string | null>(null);
+  const [discarding, setDiscarding] = useState(false);
+  const mode: "add" | "edit" = account === null ? "add" : "edit";
+  const dirty = JSON.stringify(draft) !== JSON.stringify(initial);
 
-  useDialogFocus(panelRef);
-  useBackgroundInert(narrow);
+  useEffect(() => {
+    const frame = window.setTimeout(() => {
+      nameRef.current?.focus();
+    }, 0);
+    return () => window.clearTimeout(frame);
+  }, []);
+
+  function requestClose() {
+    if (dirty && !discarding) {
+      setDiscarding(true);
+      return;
+    }
+    onClose();
+  }
+
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
       if (event.key === "Escape") {
-        onClose();
+        event.preventDefault();
+        requestClose();
       }
     }
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  });
 
   const preview = useMemo(() => {
     const closeDay =
@@ -141,16 +264,56 @@ export function CardConfig({
     return [];
   }, [draft, today]);
 
+  const previewColour: Exclude<CardColour, "auto"> =
+    draft.colour === "graphite" ||
+    AUTO_COLOURS.includes(draft.colour as (typeof AUTO_COLOURS)[number])
+      ? (draft.colour as Exclude<CardColour, "auto">)
+      : autoColourForSlug(slugFromName(draft.display_name || "card"));
+
+  const faceAccount: FinancialAccount = account ?? {
+    id: "new",
+    slug: slugFromName(draft.display_name || "card"),
+    display_name: draft.display_name || "Card name",
+    institution: draft.institution || "Issuer",
+    kind: "credit_card",
+    default_currency: "SGD",
+    statement_adapter_key: draft.adapter_key || null,
+    active: draft.active,
+    password_configured: false,
+    inbox_ready: false,
+    aliases: [],
+    last4: maskLast4(draft.last4),
+    card_payment: defaultCardPayment(),
+  };
+
   if (!open) {
     return null;
   }
 
   async function onSubmit(event: FormEvent) {
     event.preventDefault();
+    const nextErrors = validateDraft(draft, mode);
+    setErrors(nextErrors);
+    setServerError(null);
+    if (Object.keys(nextErrors).length > 0) {
+      return;
+    }
     setSaving(true);
     try {
-      await onSave(account, draft);
+      if (mode === "add") {
+        await onCreate?.(draft);
+      } else if (account !== null) {
+        await onSave?.(account, draft);
+      }
       onClose();
+    } catch (error) {
+      const message =
+        error instanceof ApiError
+          ? error.message
+          : error instanceof Error
+            ? error.message
+            : "Couldn't save this card.";
+      setServerError(message);
     } finally {
       setSaving(false);
     }
@@ -162,23 +325,89 @@ export function CardConfig({
       className="accounts-config-body"
       onSubmit={onSubmit}
     >
+      <div className="accounts-config-preview">
+        <CardFace
+          account={faceAccount}
+          preview={{
+            display_name: draft.display_name || "Card name",
+            institution: draft.institution || "Issuer",
+            last4: maskLast4(draft.last4),
+            network: draft.network === "" ? null : draft.network,
+            colour: previewColour,
+          }}
+        />
+      </div>
       <label className="accounts-field">
-        Display name
+        Name
         <input
+          ref={nameRef}
           value={draft.display_name}
+          autoComplete="off"
           onChange={(event) => {
             setDraft({ ...draft, display_name: event.target.value });
           }}
         />
+        {errors.display_name ? (
+          <p className="field-error">{errors.display_name}</p>
+        ) : null}
       </label>
-      <p className="muted">Last 4 {last4Label(draft.last4) ?? "•••• —"}</p>
+      <label className="accounts-field">
+        Issuer
+        {mode === "add" && adapters.length > 0 ? (
+          <select
+            value={draft.adapter_key}
+            onChange={(event) => {
+              const adapter = adapters.find(
+                (item) => item.key === event.target.value,
+              );
+              setDraft({
+                ...draft,
+                adapter_key: event.target.value,
+                institution: adapter?.institution ?? draft.institution,
+              });
+            }}
+          >
+            <option value="">Select issuer</option>
+            {adapters.map((adapter) => (
+              <option key={adapter.key} value={adapter.key}>
+                {adapter.institution} · {adapter.key}
+              </option>
+            ))}
+          </select>
+        ) : (
+          <input
+            value={draft.institution}
+            readOnly={mode === "edit"}
+            onChange={(event) => {
+              setDraft({ ...draft, institution: event.target.value });
+            }}
+          />
+        )}
+        {errors.adapter_key ? (
+          <p className="field-error">{errors.adapter_key}</p>
+        ) : null}
+      </label>
+      <label className="accounts-field">
+        Last 4
+        <input
+          inputMode="numeric"
+          autoComplete="off"
+          value={draft.last4}
+          onChange={(event) => {
+            setDraft({ ...draft, last4: event.target.value });
+          }}
+        />
+        {errors.last4 ? <p className="field-error">{errors.last4}</p> : null}
+      </label>
       <fieldset className="accounts-field">
         <legend>Network</legend>
-        <div className="accounts-option-list">
+        <div className="segmented" role="radiogroup" aria-label="Network">
           {NETWORKS.map((network) => (
             <button
               key={network}
               type="button"
+              role="radio"
+              aria-checked={draft.network === network}
               aria-pressed={draft.network === network}
               onClick={() => {
                 setDraft({ ...draft, network });
@@ -191,36 +420,37 @@ export function CardConfig({
       </fieldset>
       <fieldset className="accounts-field">
         <legend>Colour</legend>
-        <div className="accounts-option-list">
-          {["auto", ...AUTO_COLOURS].map((colour) => (
-            <button
-              key={colour}
-              type="button"
-              aria-pressed={draft.colour === colour}
-              onClick={() => {
-                setDraft({ ...draft, colour });
-              }}
-            >
-              {colour === "auto" ? "Auto" : colour}
-            </button>
-          ))}
+        <div className="swatch-list" role="radiogroup" aria-label="Colour">
+          {(["auto", ...AUTO_COLOURS] as const).map((colour) => {
+            const resolved =
+              colour === "auto"
+                ? autoColourForSlug(slugFromName(draft.display_name || "card"))
+                : colour;
+            return (
+              <button
+                key={colour}
+                className="swatch"
+                type="button"
+                role="radio"
+                aria-label={colour}
+                aria-checked={draft.colour === colour}
+                aria-pressed={draft.colour === colour}
+                style={cardFaceVars(resolved)}
+                onClick={() => {
+                  setDraft({ ...draft, colour });
+                }}
+              />
+            );
+          })}
         </div>
       </fieldset>
-      <label className="accounts-field">
-        Statement close day
-        <input
-          inputMode="numeric"
-          value={draft.statement_close_day}
-          onChange={(event) => {
-            setDraft({ ...draft, statement_close_day: event.target.value });
-          }}
-        />
-      </label>
       <fieldset className="accounts-field">
         <legend>Due rule</legend>
-        <div className="accounts-option-list">
+        <div className="segmented" role="radiogroup" aria-label="Due rule">
           <button
             type="button"
+            role="radio"
+            aria-checked={draft.due_rule_kind === "fixed_day"}
             aria-pressed={draft.due_rule_kind === "fixed_day"}
             onClick={() => {
               setDraft({
@@ -234,6 +464,8 @@ export function CardConfig({
           </button>
           <button
             type="button"
+            role="radio"
+            aria-checked={draft.due_rule_kind === "days_after_close"}
             aria-pressed={draft.due_rule_kind === "days_after_close"}
             onClick={() => {
               setDraft({
@@ -247,6 +479,21 @@ export function CardConfig({
           </button>
         </div>
       </fieldset>
+      {draft.due_rule_kind === "days_after_close" ? (
+        <label className="accounts-field">
+          Statement close day
+          <input
+            inputMode="numeric"
+            value={draft.statement_close_day}
+            onChange={(event) => {
+              setDraft({ ...draft, statement_close_day: event.target.value });
+            }}
+          />
+          {errors.statement_close_day ? (
+            <p className="field-error">{errors.statement_close_day}</p>
+          ) : null}
+        </label>
+      ) : null}
       {draft.due_rule_kind === "fixed_day" ? (
         <>
           <p className="muted">
@@ -256,8 +503,16 @@ export function CardConfig({
             value={draft.due_day_of_month}
             onChange={(value) => {
               setDraft({ ...draft, due_day_of_month: value });
+              setErrors((current) => {
+                const next = { ...current };
+                delete next.due_day_of_month;
+                return next;
+              });
             }}
           />
+          {errors.due_day_of_month ? (
+            <p className="field-error">{errors.due_day_of_month}</p>
+          ) : null}
         </>
       ) : null}
       {draft.due_rule_kind === "days_after_close" ? (
@@ -270,11 +525,36 @@ export function CardConfig({
               setDraft({ ...draft, due_days_after_close: event.target.value });
             }}
           />
+          {errors.due_days_after_close ? (
+            <p className="field-error">{errors.due_days_after_close}</p>
+          ) : null}
         </label>
       ) : null}
       {preview.length > 0 ? (
         <p>
-          Next due {preview.map((item) => dayMonthLabel(item.date)).join(" · ")}
+          Next due{" "}
+          {preview
+            .map((item) => {
+              const days = daysBetween(isoDate(today), item.date);
+              const when =
+                days === 0
+                  ? "today"
+                  : days === 1
+                    ? "in 1 day"
+                    : `in ${days} days`;
+              return `${weekdayDayMonth(item.date)} · ${when} · ${sourceLabel(item.source)}`;
+            })
+            .join("; ")}
+        </p>
+      ) : null}
+      {draft.due_rule_kind === "days_after_close" &&
+      draft.statement_close_day !== "" &&
+      draft.due_days_after_close !== "" &&
+      preview[0] !== undefined ? (
+        <p className="muted">
+          Statement closes on day {draft.statement_close_day}; due{" "}
+          {draft.due_days_after_close} days later falls on{" "}
+          {dayMonthLabel(preview[0].date)}.
         </p>
       ) : null}
 
@@ -322,9 +602,19 @@ export function CardConfig({
           />{" "}
           Morning of the due date, if unpaid
         </label>
-        <p className="muted">
-          If it's still unpaid, one more reminder the day after.
-        </p>
+        <label>
+          <input
+            type="checkbox"
+            checked={draft.remind_when_overdue}
+            onChange={(event) => {
+              setDraft({
+                ...draft,
+                remind_when_overdue: event.target.checked,
+              });
+            }}
+          />{" "}
+          If it is still unpaid, remind me the day after
+        </label>
         <p className="muted">
           {reminderSummary({
             ...defaultCardPayment(),
@@ -349,16 +639,18 @@ export function CardConfig({
         ) : null}
       </fieldset>
 
-      <p>
-        Wallet aliases: {account.aliases.length} ·{" "}
-        <button
-          className="text-link"
-          type="button"
-          onClick={onOpenWalletAliases}
-        >
-          Manage →
-        </button>
-      </p>
+      {account !== null ? (
+        <p>
+          Wallet aliases: {account.aliases.length} ·{" "}
+          <button
+            className="text-link"
+            type="button"
+            onClick={onOpenWalletAliases}
+          >
+            Manage →
+          </button>
+        </p>
+      ) : null}
       <label>
         <input
           type="checkbox"
@@ -367,60 +659,87 @@ export function CardConfig({
             setDraft({ ...draft, active: event.target.checked });
           }}
         />{" "}
-        Card is open
+        This card is active
       </label>
+      {mode === "add" || account !== null ? (
+        <details className="accounts-import">
+          <summary>Statement import</summary>
+          {mode === "edit" ? (
+            <label className="accounts-field">
+              Statement close day
+              <input
+                inputMode="numeric"
+                value={draft.statement_close_day}
+                onChange={(event) => {
+                  setDraft({
+                    ...draft,
+                    statement_close_day: event.target.value,
+                  });
+                }}
+              />
+            </label>
+          ) : (
+            <p className="muted">
+              Adapter {draft.adapter_key || "not set"}. Identifier can be the
+              last 4.
+            </p>
+          )}
+        </details>
+      ) : null}
+      {serverError !== null ? (
+        <p className="field-error" role="alert">
+          {serverError}
+        </p>
+      ) : null}
     </form>
   );
 
   const footer = (
     <div className={narrow ? "accounts-save-dock" : "accounts-config-footer"}>
-      <Button variant="ghost" onClick={onClose} disabled={saving}>
-        Cancel
-      </Button>
-      <Button
-        variant="primary"
-        type="submit"
-        form="card-config-form"
-        disabled={saving}
-      >
-        Save
-      </Button>
+      {discarding ? (
+        <div className="discard-bar">
+          <span>Discard changes?</span>
+          <Button
+            variant="ghost"
+            onClick={() => {
+              setDiscarding(false);
+            }}
+          >
+            Keep editing
+          </Button>
+          <Button variant="primary" onClick={onClose}>
+            Discard
+          </Button>
+        </div>
+      ) : (
+        <>
+          <Button variant="ghost" onClick={requestClose} disabled={saving}>
+            Cancel
+          </Button>
+          <Button
+            variant="primary"
+            type="submit"
+            form="card-config-form"
+            disabled={saving}
+          >
+            Save
+          </Button>
+        </>
+      )}
     </div>
   );
 
   return (
-    <>
-      <button
-        className={
-          narrow ? "accounts-sheet-backdrop" : "accounts-drawer-backdrop"
-        }
-        type="button"
-        aria-label="Close card settings"
-        onClick={onClose}
-      />
-      <div
-        ref={panelRef}
-        className={narrow ? "accounts-sheet" : "accounts-drawer"}
-        role="dialog"
-        tabIndex={-1}
-        aria-modal="true"
-        aria-labelledby={titleId}
-      >
-        {narrow ? <div className="accounts-sheet-handle" /> : null}
-        <div className="accounts-config-head">
-          <div>
-            <h2 id={titleId}>{account.display_name}</h2>
-            <p className="muted">{last4Label(account.last4) ?? "•••• —"}</p>
-          </div>
-          <button className="icon-btn" type="button" onClick={onClose}>
-            <CloseIcon />
-            <span className="sr-only">Close</span>
-          </button>
-        </div>
-        {body}
-        {footer}
-      </div>
-    </>
+    <AccountsOverlay
+      narrow={narrow}
+      titleId={titleId}
+      title={account?.display_name ?? "Add card"}
+      subtitle={last4Label(draft.last4 || account?.last4) ?? "•••• —"}
+      onClose={requestClose}
+      footer={footer}
+    >
+      {body}
+    </AccountsOverlay>
   );
 }
 
@@ -431,17 +750,50 @@ function DayGrid({
   value: string;
   onChange: (value: string) => void;
 }) {
-  const selected = value === "" ? null : Number(value);
+  const selected = value === "" ? 1 : Number(value);
+  const current = Number.isFinite(selected) ? selected : 1;
+
+  function move(event: ReactKeyboardEvent<HTMLDivElement>) {
+    let next: number;
+    if (isBareKey(event.nativeEvent, "ArrowRight")) {
+      next = Math.min(31, current + 1);
+    } else if (isBareKey(event.nativeEvent, "ArrowLeft")) {
+      next = Math.max(1, current - 1);
+    } else if (isBareKey(event.nativeEvent, "ArrowDown")) {
+      next = Math.min(31, current + 7);
+    } else if (isBareKey(event.nativeEvent, "ArrowUp")) {
+      next = Math.max(1, current - 7);
+    } else {
+      return;
+    }
+    event.preventDefault();
+    onChange(String(next));
+    const button = event.currentTarget.querySelector<HTMLButtonElement>(
+      `[data-day="${next}"]`,
+    );
+    button?.focus();
+  }
+
   return (
-    <div className="day-grid" role="group" aria-label="Day of month">
+    <div
+      className="day-grid"
+      role="listbox"
+      aria-label="Day of month"
+      onKeyDown={move}
+    >
       {Array.from({ length: 31 }, (_, index) => {
         const day = index + 1;
+        const pressed = current === day && value !== "";
         return (
           <button
             key={day}
             type="button"
+            data-day={day}
             className={day >= 29 ? "is-late" : undefined}
-            aria-pressed={selected === day}
+            role="option"
+            aria-selected={pressed}
+            aria-pressed={pressed}
+            tabIndex={day === current ? 0 : -1}
             onClick={() => {
               onChange(String(day));
             }}

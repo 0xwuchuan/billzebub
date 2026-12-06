@@ -34,20 +34,33 @@
 }
 
 .card-face {
+  display: block;
   position: relative;
-  aspect-ratio: 1.586 / 1;
+  width: 100%;
+  aspect-ratio: 1.586;
   padding: 1rem 1.1rem;
   overflow: hidden;
-  border: 0;
-  border-radius: var(--card-face-radius);
-  background: linear-gradient(
-    155deg,
-    color-mix(in srgb, var(--card-colour) 62%, #141414) 0%,
-    color-mix(in srgb, var(--card-colour) 22%, #0c0c0c) 100%
-  );
-  color: #f7f7f7;
+  appearance: none;
+  border: 1px solid var(--card-face-border);
+  border-radius: calc(var(--bz-radius-lg) + 2px);
+  background: var(--card-face-fill);
+  box-shadow: inset 0 1px 0 color-mix(in srgb, #fff 14%, transparent);
+  color: var(--bz-card-face-text);
+  font: inherit;
   text-align: left;
   cursor: pointer;
+}
+
+.card-face::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(
+    120% 80% at 80% -10%,
+    color-mix(in srgb, #fff 14%, transparent),
+    transparent 55%
+  );
+  pointer-events: none;
 }
 
 .card-face.is-ghost {
@@ -90,7 +103,7 @@
 .card-face-issuer,
 .card-face-network {
   overflow: hidden;
-  color: color-mix(in srgb, #fff 72%, var(--card-colour));
+  color: var(--bz-card-face-text);
   font-size: var(--bz-text-xs);
   text-overflow: ellipsis;
   text-transform: uppercase;
@@ -166,7 +179,7 @@
 .mark-paid.is-urgent {
   background: var(--bz-accent);
   border-color: var(--bz-accent);
-  color: var(--bz-accent-fg, #fff);
+  color: var(--bz-on-accent);
 }
 
 .other-accounts {
@@ -181,8 +194,8 @@
   min-height: 44px;
   padding: 0.55rem 0.8rem;
   border: 1px solid var(--bz-border);
-  border-radius: var(--bz-radius, 0.75rem);
-  background: var(--bz-bg-2, transparent);
+  border-radius: var(--bz-radius-lg);
+  background: var(--bz-bg-raised);
   text-align: left;
 }
 
@@ -218,7 +231,7 @@
   inset: 0;
   z-index: 80;
   border: 0;
-  background: color-mix(in srgb, #000 45%, transparent);
+  background: var(--bz-scrim);
 }
 
 .accounts-drawer,
@@ -308,7 +321,7 @@
   padding: 0.55rem 0.7rem;
   border: 1px solid var(--bz-border);
   border-radius: 0.6rem;
-  background: var(--bz-bg-2, transparent);
+  background: var(--bz-bg-raised);
   color: inherit;
   font: inherit;
   font-size: 16px;
@@ -353,7 +366,7 @@
 .day-grid button[aria-pressed="true"] {
   background: var(--bz-accent);
   border-color: var(--bz-accent);
-  color: var(--bz-accent-fg, #fff);
+  color: var(--bz-on-accent);
 }
 
 .lead-chips {
@@ -635,7 +648,7 @@
 
   .accounts-index {
     color: var(--bz-text-3);
-    font-family: var(--bz-font-mono, ui-monospace, monospace);
+    font-family: var(--bz-mono);
     text-align: center;
   }
 
@@ -683,4 +696,152 @@
   .accounts-sheet-backdrop {
     display: none;
   }
+}
+
+.payment-row > button,
+.upcoming-cell-name,
+.upcoming-phone-row > button {
+  appearance: none;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.accounts-field,
+fieldset.accounts-field {
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+fieldset.accounts-field > legend {
+  margin-bottom: 0.35rem;
+  color: var(--bz-text-2);
+  font-size: var(--bz-text-sm);
+  padding: 0;
+}
+
+.upcoming-strip {
+  padding: var(--bz-space-4);
+  border: 1px solid var(--bz-border);
+  border-radius: var(--bz-radius-card);
+  background: var(--bz-bg-raised);
+}
+
+.accounts-sheet,
+.accounts-drawer {
+  overscroll-behavior: contain;
+}
+
+.day-grid button,
+.lead-chip,
+.mark-paid-round {
+  min-width: 44px;
+  min-height: 44px;
+}
+
+.accounts-option-list button:hover,
+.lead-chip:hover,
+.mark-paid:hover,
+.payment-row > button:hover,
+.upcoming-cell-name:hover,
+.swatch:hover,
+.segmented button:hover {
+  background: var(--bz-bg-hover);
+}
+
+.accounts-option-list button:active,
+.lead-chip:active,
+.mark-paid:active,
+.swatch:active,
+.segmented button:active {
+  background: var(--bz-bg-active);
+  transform: scale(var(--bz-press));
+}
+
+.segmented {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0;
+  border: 1px solid var(--bz-border);
+  border-radius: var(--bz-radius-control);
+  overflow: hidden;
+}
+
+.segmented button {
+  flex: 1 1 auto;
+  min-height: 44px;
+  padding: 0 0.7rem;
+  border: 0;
+  border-right: 1px solid var(--bz-border);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+}
+
+.segmented button:last-child {
+  border-right: 0;
+}
+
+.segmented button[aria-pressed="true"],
+.swatch[aria-pressed="true"] {
+  background: var(--bz-bg-active);
+  color: var(--bz-text);
+}
+
+.swatch-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.swatch {
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 2px solid var(--bz-border);
+  border-radius: 50%;
+  background: var(--card-face-fill, var(--bz-bg-raised));
+  cursor: pointer;
+}
+
+.swatch[aria-pressed="true"] {
+  border-color: var(--bz-text);
+}
+
+.payment-row.is-selected {
+  background: var(--bz-bg-active);
+  box-shadow: inset 2px 0 0 var(--bz-text);
+}
+
+.accounts-config-preview {
+  margin-bottom: var(--bz-space-4);
+}
+
+.field-error {
+  margin: 0.25rem 0 0;
+  color: var(--bz-danger);
+  font-size: var(--bz-text-sm);
+}
+
+.discard-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
+}
+
+.accounts-sheet,
+.accounts-drawer {
+  position: relative;
+}
+
+.accounts-config-close {
+  position: absolute;
+  top: 0.85rem;
+  right: 0.85rem;
 }

@@ -25,7 +25,11 @@ export type DueNotice = {
 export function usePaymentDues(onNotice: (notice: DueNotice) => void): {
   dues: PaymentDue[];
   loading: boolean;
-  markPaid: (id: string, paidAmount?: string | null) => Promise<void>;
+  markPaid: (
+    id: string,
+    paidAmount?: string | null,
+    name?: string,
+  ) => Promise<void>;
   undoPaid: (id: string) => Promise<void>;
   saveDue: (
     id: string,
@@ -98,7 +102,11 @@ export function usePaymentDues(onNotice: (notice: DueNotice) => void): {
     });
   };
 
-  async function markPaid(id: string, paidAmount?: string | null) {
+  async function markPaid(
+    id: string,
+    paidAmount?: string | null,
+    name?: string,
+  ) {
     const previous = dues.find((item) => item.id === id);
     if (previous === undefined || previous.status === "paid") {
       return;
@@ -111,7 +119,7 @@ export function usePaymentDues(onNotice: (notice: DueNotice) => void): {
     };
     replace(optimistic);
     onNotice({
-      message: "Marked paid",
+      message: name ? `${name} marked paid` : "Marked paid",
       undo: () => {
         void undoPaid(id);
       },

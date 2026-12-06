@@ -23,7 +23,7 @@ const noop = {
   onSaveDue: vi.fn(async () => undefined),
   onResetDue: vi.fn(async () => undefined),
   onSaveAccount: vi.fn(async () => undefined),
-  onCreateAccount: vi.fn(async () => undefined),
+  onCreateFromDraft: vi.fn(async () => undefined),
 };
 
 function renderPage(extras: Partial<ComponentProps<typeof AccountsPage>> = {}) {
@@ -135,6 +135,50 @@ describe("AccountsPage", () => {
     expect(
       screen.getAllByText("花旗银行优先里程信用卡").length,
     ).toBeGreaterThan(0);
-    expect(screen.getAllByText("-").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("—").length).toBeGreaterThan(0);
+  });
+
+  it("groups payments into Needs attention, Upcoming, and Paid", () => {
+    renderPage({ tab: "payments" });
+    expect(
+      screen.getByRole("heading", { name: "Needs attention" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("heading", { name: "Upcoming" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("heading", { name: "Paid · last 3 months" }),
+    ).toBeInTheDocument();
+    expect(screen.getAllByText("from statement").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("estimated from rule").length).toBeGreaterThan(
+      0,
+    );
+  });
+
+  it("opens Add from N but not Control+N or N while a dialog is open", () => {
+    renderPage();
+    fireEvent.keyDown(window, { key: "n", ctrlKey: true });
+    expect(
+      screen.queryByRole("dialog", { name: "Add card" }),
+    ).not.toBeInTheDocument();
+    fireEvent.keyDown(window, { key: "n" });
+    expect(
+      screen.getByRole("dialog", { name: "Add card" }),
+    ).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: "n" });
+    expect(screen.getAllByRole("dialog", { name: "Add card" })).toHaveLength(1);
+  });
+
+  it("does not mark a payment paid on Control+P", () => {
+    const onMarkPaid = vi.fn();
+    renderPage({
+      tab: "payments",
+      paymentDueId: "due-premiermiles",
+      onMarkPaid,
+    });
+    fireEvent.keyDown(window, { key: "p", ctrlKey: true });
+    expect(onMarkPaid).not.toHaveBeenCalled();
+    fireEvent.keyDown(window, { key: "p" });
+    expect(onMarkPaid).toHaveBeenCalled();
   });
 });

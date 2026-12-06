@@ -3,15 +3,22 @@ export function DueUndoToast({
   onUndo,
 }: {
   message: string;
-  onUndo: () => void;
+  onUndo?: () => void;
 }) {
   return (
     <div className="toast due-undo-toast" role="status">
-      {message}{" "}
-      <button className="toast-undo" type="button" onClick={onUndo}>
-        Undo
-      </button>
-      <span className="due-undo-timer" aria-hidden="true" />
+      {message}
+      {onUndo !== undefined ? (
+        <>
+          {" "}
+          <button className="toast-undo" type="button" onClick={onUndo}>
+            Undo
+          </button>
+        </>
+      ) : null}
+      {onUndo !== undefined ? (
+        <span className="due-undo-timer" aria-hidden="true" />
+      ) : null}
     </div>
   );
 }

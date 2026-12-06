@@ -271,10 +271,12 @@ export function useWorkspace() {
     }
   }
 
-  async function addAccount(input: CreateFinancialAccountInput): Promise<void> {
+  async function addAccount(
+    input: CreateFinancialAccountInput,
+  ): Promise<FinancialAccount | null> {
     if (import.meta.env.DEV && fixtureMode !== null) {
       setError("Example data stays in the browser. Nothing was written.");
-      return;
+      return null;
     }
     setSaving("account");
     setError(null);
@@ -284,8 +286,10 @@ export function useWorkspace() {
         ...current,
         accounts: [...current.accounts, account],
       }));
+      return account;
     } catch (requestError) {
       setError(messageFor(requestError));
+      throw requestError;
     } finally {
       setSaving(null);
     }

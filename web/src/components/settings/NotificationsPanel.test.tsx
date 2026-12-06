@@ -64,15 +64,17 @@ describe("NotificationsPanel", () => {
     expect(screen.getByText(/Desktop can't subscribe/)).toBeInTheDocument();
   });
 
-  it("shows a gone device as needing re-enabling and offers Undo on remove", () => {
+  it("shows a gone device as needing re-enabling and confirms remove without Undo", () => {
     const onNotice = vi.fn();
     render(
       <NotificationsPanel fixture shot="granted" narrow onNotice={onNotice} />,
     );
     fireEvent.click(screen.getAllByRole("button", { name: "Remove" })[0]!);
+    expect(onNotice).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Confirm remove" }));
     expect(onNotice).toHaveBeenCalled();
     expect(onNotice.mock.calls[0]?.[0]).toMatch(/removed/);
-    expect(typeof onNotice.mock.calls[0]?.[1]).toBe("function");
+    expect(onNotice.mock.calls[0]?.[1]).toBeUndefined();
   });
 
   it("labels a disabled subscription as needing re-enabling", () => {

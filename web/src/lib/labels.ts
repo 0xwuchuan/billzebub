@@ -104,6 +104,28 @@ export function dateGroupLabel(isoDay: string, today: Date): string {
   return `${weekday}, ${monthName} ${day}`;
 }
 
+export function weekdayLabel(isoDate: string): string {
+  const parts = isoDate.split("-");
+  const year = Number(parts[0]);
+  const month = Number(parts[1]);
+  const day = Number(parts[2]);
+  if (
+    !Number.isFinite(year) ||
+    !Number.isFinite(month) ||
+    !Number.isFinite(day)
+  ) {
+    return "";
+  }
+  const names = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+  return names[new Date(year, month - 1, day).getDay()] ?? "";
+}
+
+export function weekdayDayMonth(isoDate: string): string {
+  const weekday = weekdayLabel(isoDate);
+  const rest = dayMonthLabel(isoDate);
+  return weekday === "" ? rest : `${weekday} ${rest}`;
+}
+
 export function dayMonthLabel(isoDate: string): string {
   const parts = isoDate.split("-");
   const day = parts[2];

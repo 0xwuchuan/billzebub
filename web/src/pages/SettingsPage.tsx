@@ -139,7 +139,7 @@ export function SettingsPage({
               type="button"
               onClick={onOpenAccounts}
             >
-              Accounts moved →
+              Go to Accounts →
             </button>
           </p>
         </section>

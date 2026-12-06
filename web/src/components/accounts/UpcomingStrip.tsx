@@ -4,6 +4,8 @@ import {
   formatDueAmount,
   last4Label,
   statusLabel,
+  cardsMissingDueRule,
+  nextDateAfterHorizon,
   stripEmptyCopy,
   stripEmptyReason,
   upcomingStripItems,
@@ -28,11 +30,16 @@ export function UpcomingStrip({
   onMarkPaid: (id: string) => void;
 }) {
   const reason = stripEmptyReason(accounts, dues, today);
-  const empty = stripEmptyCopy(reason);
+  const empty = stripEmptyCopy(
+    reason,
+    nextDateAfterHorizon(accounts, dues, today),
+    cardsMissingDueRule(accounts),
+  );
   const items = upcomingStripItems(accounts, dues, today);
   const desktop = items.slice(0, 3);
-  const phone = items.slice(0, 3);
-  const more = Math.max(0, items.length - 3);
+  const unpaid = items.filter((item) => item.status !== "paid");
+  const phone = unpaid.slice(0, 3);
+  const more = Math.max(0, unpaid.length - 3);
 
   return (
     <section
@@ -49,7 +56,7 @@ export function UpcomingStrip({
           All payments →
         </button>
       </div>
-      {items.length === 0 && empty !== null ? (
+      {reason !== null && empty !== null ? (
         <p className="upcoming-empty">
           {empty.title}
           {empty.action !== "" ? (
@@ -98,10 +105,10 @@ export function UpcomingStrip({
                         ? ""
                         : `min ${formatDueAmount(due.minimum_due, due.currency)}`}
                     </span>
-                    {due.status !== "paid" ? (
+                    {urgent ? (
                       <Button
-                        className={urgent ? "mark-paid is-urgent" : "mark-paid"}
-                        variant={urgent ? "primary" : "ghost"}
+                        className="mark-paid is-urgent"
+                        variant="primary"
                         onClick={() => onMarkPaid(due.id)}
                       >
                         Mark paid
@@ -137,10 +144,10 @@ export function UpcomingStrip({
                         : `min ${formatDueAmount(due.minimum_due, due.currency)}`}
                     </span>
                   </span>
-                  {due.status !== "paid" ? (
+                  {urgent ? (
                     <Button
-                      className={`mark-paid-round${urgent ? " is-urgent" : ""}`}
-                      variant={urgent ? "primary" : "outline"}
+                      className="mark-paid-round is-urgent"
+                      variant="primary"
                       aria-label={`Mark ${account?.display_name ?? "payment"} paid`}
                       onClick={() => onMarkPaid(due.id)}
                     >

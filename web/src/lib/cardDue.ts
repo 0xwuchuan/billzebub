@@ -5,7 +5,7 @@ import type {
   PaymentDue,
 } from "../api";
 import { formatUnsigned } from "./money";
-import { dayMonthLabel, isoDate } from "./labels";
+import { dayMonthLabel, isoDate, weekdayDayMonth } from "./labels";
 
 export const LEAD_PRESETS = [7, 5, 3, 2, 1] as const;
 export const DEFAULT_LEAD_DAYS = [5, 1] as const;
@@ -121,14 +121,17 @@ export function statusLabel(due: PaymentDue, today: Date): string {
   if (due.status === "paid") {
     const paidDay =
       due.paid_at === null ? due.due_date : due.paid_at.slice(0, 10);
-    return `Paid ${dayMonthLabel(paidDay)}`;
+    if (paidDay === due.due_date) {
+      return `Paid ${dayMonthLabel(paidDay)}`;
+    }
+    return `Paid ${dayMonthLabel(paidDay)} · for ${dayMonthLabel(due.due_date)}`;
   }
   if (due.status === "due_today") {
     return "Due today";
   }
   if (due.status === "overdue") {
     const days = Math.max(1, daysBetween(due.due_date, isoDate(today)));
-    return `Overdue ${days} ${days === 1 ? "day" : "days"}`;
+    return `Overdue ${days} ${days === 1 ? "day" : "days"} · was ${weekdayDayMonth(due.due_date)}`;
   }
   const days = daysBetween(isoDate(today), due.due_date);
   if (days === 1) {
@@ -158,14 +161,14 @@ export function formatDueAmount(
   currency = "SGD",
 ): string {
   if (amount === null || amount === "") {
-    return "-";
+    return "—";
   }
   return formatUnsigned({ amount, currency });
 }
 
 export function dueAmountLine(due: PaymentDue | null): string {
   if (due === null) {
-    return "-";
+    return "—";
   }
   return formatDueAmount(due.statement_balance, due.currency);
 }
@@ -265,6 +268,20 @@ function urgencyRank(due: PaymentDue, todayKey: string): number {
   return 3;
 }
 
+export function monthStart(today: Date): string {
+  return `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}-01`;
+}
+
+export function isPaidThisCycle(due: PaymentDue, today: Date): boolean {
+  if (due.status !== "paid") {
+    return false;
+  }
+  const start = monthStart(today);
+  const paidDay =
+    due.paid_at === null ? due.due_date : due.paid_at.slice(0, 10);
+  return due.due_date >= start && paidDay >= start;
+}
+
 export function upcomingStripItems(
   accounts: FinancialAccount[],
   dues: PaymentDue[],
@@ -284,25 +301,71 @@ export function upcomingStripItems(
       .filter((account) => isCreditCard(account) && account.active)
       .map((account) => account.id),
   );
-  return dues
+  const unpaid = dues
     .filter((due) => cards.has(due.financial_account_id))
     .filter((due) => {
       if (due.status === "overdue" || due.status === "due_today") {
         return true;
       }
       if (due.status === "paid") {
-        return due.due_date >= todayKey.slice(0, 7) || due.paid_at !== null;
+        return false;
       }
       return due.due_date >= todayKey && due.due_date <= horizon;
-    })
-    .sort((left, right) => {
-      const leftRank = urgencyRank(left, todayKey);
-      const rightRank = urgencyRank(right, todayKey);
-      if (leftRank !== rightRank) {
-        return leftRank - rightRank;
-      }
-      return left.due_date.localeCompare(right.due_date);
     });
+  // Paid history is never Upcoming. Paid-this-cycle cells sit beside unpaid items only.
+  const paid = dues.filter(
+    (due) => cards.has(due.financial_account_id) && isPaidThisCycle(due, today),
+  );
+  const items = unpaid.length === 0 ? [] : [...unpaid, ...paid];
+  return items.sort((left, right) => {
+    const leftRank = urgencyRank(left, todayKey);
+    const rightRank = urgencyRank(right, todayKey);
+    if (leftRank !== rightRank) {
+      return leftRank - rightRank;
+    }
+    return left.due_date.localeCompare(right.due_date);
+  });
+}
+
+export function nextDateAfterHorizon(
+  accounts: FinancialAccount[],
+  dues: PaymentDue[],
+  today: Date,
+  windowDays = 14,
+): string | null {
+  const todayKey = isoDate(today);
+  const horizon = isoDate(
+    new Date(
+      today.getFullYear(),
+      today.getMonth(),
+      today.getDate() + windowDays,
+    ),
+  );
+  const cards = accounts.filter(
+    (account) => isCreditCard(account) && account.active,
+  );
+  const ids = new Set(cards.map((account) => account.id));
+  const dates: string[] = [];
+  for (const due of dues) {
+    if (!ids.has(due.financial_account_id)) {
+      continue;
+    }
+    if (due.status === "paid") {
+      continue;
+    }
+    if (due.due_date > horizon) {
+      dates.push(due.due_date);
+    }
+  }
+  for (const account of cards) {
+    for (const next of account.card_payment?.next_due ?? []) {
+      if (next.date > horizon && next.date >= todayKey) {
+        dates.push(next.date);
+      }
+    }
+  }
+  dates.sort();
+  return dates[0] ?? null;
 }
 
 export function stripEmptyReason(
@@ -319,55 +382,87 @@ export function stripEmptyReason(
     return "no-rule";
   }
   const items = upcomingStripItems(accounts, dues, today);
-  if (items.length === 0) {
-    return "none-upcoming";
+  if (items.length > 0) {
+    return null;
   }
-  if (items.every((item) => item.status === "paid")) {
+  const ids = new Set(activeCards.map((account) => account.id));
+  const unpaid = dues.filter(
+    (due) => ids.has(due.financial_account_id) && due.status !== "paid",
+  );
+  if (unpaid.length === 0) {
     return "all-paid";
   }
-  return null;
+  return "none-upcoming";
+}
+
+export function cardsMissingDueRule(accounts: FinancialAccount[]): number {
+  return accounts.filter(
+    (account) =>
+      isCreditCard(account) && account.active && !hasDueRule(account),
+  ).length;
 }
 
 export function stripEmptyCopy(
   reason: ReturnType<typeof stripEmptyReason>,
+  nextDate: string | null = null,
+  cardsWithoutRule = 0,
 ): { title: string; action: string } | null {
   if (reason === "no-cards") {
-    return { title: "No cards yet", action: "Add a card →" };
+    return {
+      title: "Add a card to track payment due dates",
+      action: "Add card",
+    };
   }
   if (reason === "no-rule") {
-    return { title: "No due dates yet", action: "Set a due rule →" };
+    const count = Math.max(1, cardsWithoutRule);
+    return {
+      title: `Set a due date for ${count} ${count === 1 ? "card" : "cards"} to get payment reminders`,
+      action: "Set up →",
+    };
   }
+  const next = nextDate === null ? "" : ` · Next: ${dayMonthLabel(nextDate)}`;
   if (reason === "all-paid") {
-    return { title: "You're all paid up", action: "" };
+    return {
+      title: `All card payments paid up${next}`,
+      action: "All payments →",
+    };
   }
   if (reason === "none-upcoming") {
-    return { title: "Nothing due in the next 14 days", action: "" };
+    return {
+      title: `Nothing due in the next 14 days${next}`,
+      action: "All payments →",
+    };
   }
   return null;
+}
+
+export type PaymentGroups = {
+  attention: PaymentDue[];
+  upcoming: PaymentDue[];
+  paid: PaymentDue[];
+};
+
+export function threeMonthFloor(today: Date): string {
+  const cursor = new Date(today.getFullYear(), today.getMonth() - 3, 1);
+  return isoDate(cursor);
 }
 
 export function paymentsInWindow(
   dues: PaymentDue[],
   today: Date,
-): { current: PaymentDue[]; upcoming: PaymentDue[] } {
-  const todayKey = isoDate(today);
-  const current = dues.filter(
-    (due) =>
-      due.status === "overdue" ||
-      due.status === "due_today" ||
-      due.status === "paid" ||
-      due.due_date <= todayKey,
-  );
-  const upcoming = dues.filter(
-    (due) => due.status === "upcoming" && due.due_date > todayKey,
-  );
+): PaymentGroups {
+  const floor = threeMonthFloor(today);
   const byDate = (left: PaymentDue, right: PaymentDue) =>
     left.due_date.localeCompare(right.due_date) ||
     left.id.localeCompare(right.id);
-  return {
-    current: [...current].sort(byDate),
-    upcoming: [...upcoming].sort(byDate),
-  };
+  const attention = dues
+    .filter((due) => due.status === "overdue" || due.status === "due_today")
+    .sort(byDate);
+  const upcoming = dues.filter((due) => due.status === "upcoming").sort(byDate);
+  const paid = dues
+    .filter((due) => due.status === "paid" && due.due_date >= floor)
+    .sort((left, right) => byDate(right, left));
+  return { attention, upcoming, paid };
 }
 
 export type AccountSection = {
@@ -450,4 +545,17 @@ export function defaultCardPayment(): CardPaymentConfig {
     reminder_lead_days: [...DEFAULT_LEAD_DAYS],
     next_due: [],
   };
+}
+
+const PAID_AMOUNT = /^(?:\d+)(?:\.\d{1,2})?$/;
+
+export function parsePaidAmount(value: string): string | null | "invalid" {
+  const trimmed = value.trim();
+  if (trimmed === "") {
+    return null;
+  }
+  if (!PAID_AMOUNT.test(trimmed)) {
+    return "invalid";
+  }
+  return trimmed;
 }

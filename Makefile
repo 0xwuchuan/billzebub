@@ -1,5 +1,5 @@
 .PHONY: setup api worker migrate database-check build format format-check lint typecheck \
-	test test-python test-web check check-private check-secrets postgres-up postgres-down \
+	test test-python test-web test-e2e check check-private check-secrets postgres-up postgres-down \
 	test-integration
 
 setup:
@@ -46,7 +46,15 @@ test-python:
 test-web:
 	pnpm --dir web test
 
-check: format-check lint typecheck test build
+test-e2e:
+	pnpm --dir web exec playwright install --with-deps chromium
+	pnpm --dir web test:e2e
+
+CHECK_DEPS := format-check lint typecheck test build
+ifeq ($(CI),true)
+CHECK_DEPS += test-e2e
+endif
+check: $(CHECK_DEPS)
 
 check-private:
 	uv run python scripts/check_private_files.py

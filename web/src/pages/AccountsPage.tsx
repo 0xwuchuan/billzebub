@@ -1,11 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 
-import type {
-  CreateFinancialAccountInput,
-  FinancialAccount,
-  PaymentDue,
-  StatementAdapter,
-} from "../api";
+import type { FinancialAccount, PaymentDue, StatementAdapter } from "../api";
 import {
   CardConfig,
   type CardConfigDraft,
@@ -13,11 +8,9 @@ import {
 import { CardFace, GhostCardFace } from "../components/accounts/CardFace";
 import { DueLine } from "../components/accounts/DueLine";
 import { PaymentInspector } from "../components/accounts/PaymentInspector";
-import { AccountsPanel } from "../components/settings/AccountsPanel";
 import { Button } from "../components/ui/Button";
-import { useBackgroundInert } from "../hooks/useBackgroundInert";
-import { useDialogFocus } from "../hooks/useDialogFocus";
 import { useEntrance } from "../hooks/useEntrance";
+import { isBareKey, isBarePageKey } from "../lib/bareKey";
 import {
   accountSections,
   dueAmountLine,
@@ -25,6 +18,7 @@ import {
   last4Label,
   latestDueForAccount,
   paymentsInWindow,
+  sourceLabel,
   statusLabel,
 } from "../lib/cardDue";
 import { dayMonthLabel } from "../lib/labels";
@@ -40,7 +34,6 @@ export function AccountsPage({
   paymentDueId,
   narrow,
   subscribed,
-  saving,
   missingPayment = false,
   onTab,
   onOpenPayment,
@@ -52,7 +45,7 @@ export function AccountsPage({
   onSaveDue,
   onResetDue,
   onSaveAccount,
-  onCreateAccount,
+  onCreateFromDraft,
 }: {
   accounts: FinancialAccount[];
   adapters: StatementAdapter[];
@@ -63,6 +56,7 @@ export function AccountsPage({
   narrow: boolean;
   subscribed: boolean;
   saving: boolean;
+  // kept so App can pass the workspace flag through
   missingPayment?: boolean;
   onTab: (tab: "cards" | "payments") => void;
   onOpenPayment: (id: string) => void;
@@ -84,7 +78,7 @@ export function AccountsPage({
     account: FinancialAccount,
     draft: CardConfigDraft,
   ) => Promise<void>;
-  onCreateAccount: (input: CreateFinancialAccountInput) => Promise<void>;
+  onCreateFromDraft: (draft: CardConfigDraft) => Promise<void>;
 }) {
   const fresh = useEntrance("accounts");
   const view = tab === "payments" ? "payments" : "cards";
@@ -92,7 +86,13 @@ export function AccountsPage({
   const [adding, setAdding] = useState(false);
   const [closedOpen, setClosedOpen] = useState(false);
   const [centerId, setCenterId] = useState<string | null>(null);
+  const [cardFilter, setCardFilter] = useState<string | "all">("all");
+  const [hidePaid, setHidePaid] = useState(false);
+  const [showAllPaid, setShowAllPaid] = useState(false);
+  const [cursorId, setCursorId] = useState<string | null>(paymentDueId);
   const scroller = useRef<HTMLDivElement>(null);
+  const gridRef = useRef<HTMLDivElement>(null);
+  const filterRef = useRef<HTMLDivElement>(null);
   const { open, closed } = accountSections(accounts);
   const cards =
     open.find((section) => section.id === "credit_card")?.accounts ?? [];
@@ -113,24 +113,80 @@ export function AccountsPage({
     focused === null ? null : latestDueForAccount(dues, focused.id, today);
   const cardIds = cards.map((account) => account.id).join();
 
+  const visiblePayments = [
+    ...groups.attention,
+    ...groups.upcoming,
+    ...(hidePaid ? [] : groups.paid),
+  ].filter(
+    (due) => cardFilter === "all" || due.financial_account_id === cardFilter,
+  );
+
+  function movePayment(delta: number) {
+    if (visiblePayments.length === 0) {
+      return;
+    }
+    const current = cursorId ?? paymentDueId ?? visiblePayments[0]?.id ?? null;
+    const index = visiblePayments.findIndex((due) => due.id === current);
+    const next =
+      visiblePayments[
+        Math.min(
+          visiblePayments.length - 1,
+          Math.max(0, (index === -1 ? 0 : index) + delta),
+        )
+      ];
+    if (next === undefined) {
+      return;
+    }
+    setCursorId(next.id);
+    if (!narrow) {
+      onOpenPayment(next.id);
+    }
+  }
+
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
-      const target = event.target;
-      if (
-        target instanceof HTMLElement &&
-        (target.tagName === "INPUT" ||
-          target.tagName === "TEXTAREA" ||
-          target.tagName === "SELECT")
-      ) {
-        return;
-      }
-      if (event.key === "n" || event.key === "N") {
+      if (isBarePageKey(event, "n")) {
         event.preventDefault();
         setAdding(true);
         return;
       }
+      if (view !== "payments") {
+        if (
+          !narrow &&
+          view === "cards" &&
+          moveGrid(event, cards, gridRef, setConfigId)
+        ) {
+          return;
+        }
+        return;
+      }
+      if (isBarePageKey(event, "f")) {
+        event.preventDefault();
+        filterRef.current?.querySelector<HTMLButtonElement>("button")?.focus();
+        return;
+      }
+      if (isBarePageKey(event, "j") || isBarePageKey(event, "ArrowDown")) {
+        event.preventDefault();
+        movePayment(1);
+        return;
+      }
+      if (isBarePageKey(event, "k") || isBarePageKey(event, "ArrowUp")) {
+        event.preventDefault();
+        movePayment(-1);
+        return;
+      }
+      if (isBarePageKey(event, "Enter")) {
+        const id = cursorId ?? visiblePayments[0]?.id;
+        if (id !== undefined) {
+          event.preventDefault();
+          onOpenPayment(id);
+        }
+        return;
+      }
       if (
-        (event.key === "p" || event.key === "P") &&
+        isBareKey(event, "p") &&
+        !adding &&
+        configAccount === null &&
         selectedDue !== null &&
         selectedDue.status !== "paid"
       ) {
@@ -140,11 +196,11 @@ export function AccountsPage({
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onMarkPaid, selectedDue]);
+  });
 
   useEffect(() => {
     const root = scroller.current;
-    if (root === null) {
+    if (root === null || !narrow) {
       return;
     }
     const slides = [...root.querySelectorAll<HTMLElement>("[data-account-id]")];
@@ -169,7 +225,7 @@ export function AccountsPage({
       observer.observe(slide);
     }
     return () => observer.disconnect();
-  }, [cardIds]);
+  }, [cardIds, narrow]);
 
   const cardTiles = cards.map((account) => {
     const due = latestDueForAccount(dues, account.id, today);
@@ -184,6 +240,14 @@ export function AccountsPage({
       </div>
     );
   });
+
+  const paidVisible = hidePaid
+    ? []
+    : groups.paid.filter(
+        (due) =>
+          cardFilter === "all" || due.financial_account_id === cardFilter,
+      );
+  const paidShown = showAllPaid ? paidVisible : paidVisible.slice(0, 3);
 
   return (
     <div className={`accounts-page${fresh ? " stage-enter" : ""}`}>
@@ -213,7 +277,7 @@ export function AccountsPage({
               setAdding(true);
             }}
           >
-            Add
+            + Add card · {cards.length}
           </Button>
         ) : null}
       </div>
@@ -235,103 +299,118 @@ export function AccountsPage({
           {cards.length > 0 ? (
             <>
               <h2 className="accounts-section-label">Credit card</h2>
-              <div className="accounts-grid">
-                {cardTiles}
-                <div className="account-tile add-card-tile">
-                  <GhostCardFace onAdd={() => setAdding(true)} />
-                </div>
-              </div>
-              <div className="accounts-carousel" ref={scroller}>
-                {cards.map((account) => (
-                  <div
-                    className="account-slide"
-                    data-account-id={account.id}
-                    key={`slide-${account.id}`}
-                  >
-                    <CardFace
-                      account={account}
-                      selected={focusedId === account.id}
-                      onOpen={() => setConfigId(account.id)}
-                    />
+              {!narrow ? (
+                <div className="accounts-grid" ref={gridRef} role="group">
+                  {cardTiles}
+                  <div className="account-tile add-card-tile">
+                    <GhostCardFace onAdd={() => setAdding(true)} />
                   </div>
-                ))}
-                <div className="account-slide" data-account-id="add">
-                  <GhostCardFace onAdd={() => setAdding(true)} />
                 </div>
-              </div>
-              {focused !== null ? (
-                <div className="accounts-focus">
-                  <strong dir="auto">
-                    {focused.display_name}{" "}
-                    {last4Label(focused.last4) ?? "•••• —"}
-                  </strong>
-                  {focusedDue !== null ? (
-                    <p>
-                      <StatusDot status={focusedDue.status} />{" "}
-                      {statusLabel(focusedDue, today)} ·{" "}
-                      {dayMonthLabel(focusedDue.due_date)}
+              ) : (
+                <>
+                  <div
+                    className="accounts-carousel"
+                    ref={scroller}
+                    role="group"
+                    aria-roledescription="carousel"
+                  >
+                    {cards.map((account) => (
+                      <div
+                        className="account-slide"
+                        data-account-id={account.id}
+                        key={`slide-${account.id}`}
+                      >
+                        <CardFace
+                          account={account}
+                          selected={focusedId === account.id}
+                          onOpen={() => setConfigId(account.id)}
+                        />
+                      </div>
+                    ))}
+                    <div className="account-slide" data-account-id="add">
+                      <GhostCardFace onAdd={() => setAdding(true)} />
+                    </div>
+                  </div>
+                  {focused !== null ? (
+                    <div className="accounts-focus">
+                      <strong dir="auto">
+                        {focused.display_name}{" "}
+                        {last4Label(focused.last4) ?? "•••• —"}
+                      </strong>
+                      {focusedDue !== null ? (
+                        <p>
+                          <StatusDot status={focusedDue.status} />{" "}
+                          {statusLabel(focusedDue, today)} ·{" "}
+                          {dayMonthLabel(focusedDue.due_date)}
+                        </p>
+                      ) : (
+                        <p>Set due rule</p>
+                      )}
+                      <p>
+                        <span className="due-amount">
+                          {dueAmountLine(focusedDue)}
+                        </span>{" "}
+                        <span className="due-min">
+                          {focusedDue?.minimum_due
+                            ? `min ${formatDueAmount(focusedDue.minimum_due, focusedDue.currency)}`
+                            : ""}
+                        </span>
+                      </p>
+                      <div className="accounts-focus-actions">
+                        {focusedDue !== null &&
+                        (focusedDue.status === "due_today" ||
+                          focusedDue.status === "overdue") ? (
+                          <Button
+                            variant="primary"
+                            onClick={() => onMarkPaid(focusedDue.id)}
+                          >
+                            Mark paid
+                          </Button>
+                        ) : null}
+                        <Button
+                          variant="outline"
+                          onClick={() => setConfigId(focused.id)}
+                        >
+                          Edit card
+                        </Button>
+                      </div>
+                    </div>
+                  ) : null}
+                  {cards.length > 7 ? (
+                    <p className="accounts-index">
+                      {Math.max(
+                        1,
+                        cards.findIndex((account) => account.id === focusedId) +
+                          1,
+                      )}{" "}
+                      / {cards.length}
                     </p>
                   ) : (
-                    <p>Set due rule</p>
+                    <div className="accounts-dots">
+                      {cards.map((account) => (
+                        <button
+                          key={`dot-${account.id}`}
+                          type="button"
+                          aria-current={account.id === focusedId}
+                          aria-label={`Show ${account.display_name}`}
+                          onClick={() => {
+                            setCenterId(account.id);
+                            scroller.current
+                              ?.querySelector(
+                                `[data-account-id="${account.id}"]`,
+                              )
+                              ?.scrollIntoView({
+                                inline: "center",
+                                block: "nearest",
+                              });
+                          }}
+                        >
+                          <span />
+                        </button>
+                      ))}
+                    </div>
                   )}
-                  <p>
-                    <span className="due-amount">
-                      {dueAmountLine(focusedDue)}
-                    </span>{" "}
-                    <span className="due-min">
-                      {focusedDue?.minimum_due
-                        ? `min ${formatDueAmount(focusedDue.minimum_due, focusedDue.currency)}`
-                        : ""}
-                    </span>
-                  </p>
-                  <div className="accounts-focus-actions">
-                    {focusedDue !== null && focusedDue.status !== "paid" ? (
-                      <Button
-                        variant="primary"
-                        onClick={() => onMarkPaid(focusedDue.id)}
-                      >
-                        Mark paid
-                      </Button>
-                    ) : null}
-                    <Button
-                      variant="outline"
-                      onClick={() => setConfigId(focused.id)}
-                    >
-                      Edit card
-                    </Button>
-                  </div>
-                </div>
-              ) : null}
-              {cards.length > 7 ? (
-                <p className="accounts-index">
-                  {Math.max(
-                    1,
-                    cards.findIndex((account) => account.id === focusedId) + 1,
-                  )}{" "}
-                  / {cards.length}
-                </p>
-              ) : (
-                <div className="accounts-dots">
-                  {cards.map((account) => (
-                    <button
-                      key={`dot-${account.id}`}
-                      type="button"
-                      aria-current={account.id === focusedId}
-                      aria-label={`Show ${account.display_name}`}
-                      onClick={() => {
-                        setCenterId(account.id);
-                        scroller.current
-                          ?.querySelector(`[data-account-id="${account.id}"]`)
-                          ?.scrollIntoView({
-                            inline: "center",
-                            block: "nearest",
-                          });
-                      }}
-                    >
-                      <span />
-                    </button>
-                  ))}
-                </div>
+                </>
               )}
             </>
           ) : null}
@@ -380,25 +459,88 @@ export function AccountsPage({
           className={`payments-layout${selectedDue === null && !missingPayment ? " is-empty-inspector" : ""}`}
         >
           <div>
+            <div
+              className="filters payment-filters"
+              ref={filterRef}
+              aria-label="Filter payments"
+            >
+              <button
+                className="chip chip-quiet"
+                type="button"
+                aria-pressed={cardFilter === "all"}
+                onClick={() => setCardFilter("all")}
+              >
+                All cards
+              </button>
+              {cards.map((account) => (
+                <button
+                  key={account.id}
+                  className="chip chip-quiet"
+                  type="button"
+                  aria-pressed={cardFilter === account.id}
+                  onClick={() => setCardFilter(account.id)}
+                >
+                  {account.display_name}
+                </button>
+              ))}
+              <button
+                className="chip chip-quiet"
+                type="button"
+                aria-pressed={hidePaid}
+                onClick={() => setHidePaid((value) => !value)}
+              >
+                Hide paid
+              </button>
+            </div>
             <PaymentGroup
-              title="Current"
-              dues={groups.current}
+              title="Needs attention"
+              dues={groups.attention.filter(
+                (due) =>
+                  cardFilter === "all" ||
+                  due.financial_account_id === cardFilter,
+              )}
               accounts={accounts}
               today={today}
-              selectedId={paymentDueId}
+              selectedId={narrow ? cursorId : paymentDueId}
               onOpen={onOpenPayment}
               onMarkPaid={onMarkPaid}
             />
             <PaymentGroup
               title="Upcoming"
-              dues={groups.upcoming}
+              dues={groups.upcoming.filter(
+                (due) =>
+                  cardFilter === "all" ||
+                  due.financial_account_id === cardFilter,
+              )}
               accounts={accounts}
               today={today}
-              selectedId={paymentDueId}
+              selectedId={narrow ? cursorId : paymentDueId}
               onOpen={onOpenPayment}
               onMarkPaid={onMarkPaid}
             />
-            {groups.current.length === 0 && groups.upcoming.length === 0 ? (
+            {!hidePaid ? (
+              <PaymentGroup
+                title="Paid · last 3 months"
+                dues={paidShown}
+                accounts={accounts}
+                today={today}
+                selectedId={narrow ? cursorId : paymentDueId}
+                onOpen={onOpenPayment}
+                onMarkPaid={onMarkPaid}
+              />
+            ) : null}
+            {!hidePaid && paidVisible.length > 3 && !showAllPaid ? (
+              <button
+                className="text-link"
+                type="button"
+                onClick={() => setShowAllPaid(true)}
+              >
+                Show all
+              </button>
+            ) : null}
+            {groups.attention.length === 0 &&
+            groups.upcoming.length === 0 &&
+            paidVisible.length === 0 ? (
               <p className="empty">No payments in this window.</p>
             ) : null}
           </div>
@@ -426,6 +568,7 @@ export function AccountsPage({
         <CardConfig
           key={configAccount.id}
           account={configAccount}
+          adapters={adapters}
           open
           narrow={narrow}
           subscribed={subscribed}
@@ -438,20 +581,56 @@ export function AccountsPage({
       ) : null}
 
       {adding ? (
-        <AddAccountDialog
-          accounts={accounts}
+        <CardConfig
+          account={null}
           adapters={adapters}
-          saving={saving}
+          open
           narrow={narrow}
+          subscribed={subscribed}
+          today={today}
           onClose={() => setAdding(false)}
-          onCreateAccount={async (input) => {
-            await onCreateAccount(input);
-            setAdding(false);
-          }}
+          onOpenNotifications={onOpenNotifications}
+          onOpenWalletAliases={onOpenWalletAliases}
+          onCreate={onCreateFromDraft}
         />
       ) : null}
     </div>
   );
+}
+
+function moveGrid(
+  event: KeyboardEvent,
+  cards: FinancialAccount[],
+  gridRef: { current: HTMLDivElement | null },
+  setConfigId: (id: string) => void,
+): boolean {
+  const keys = ["ArrowRight", "ArrowLeft", "ArrowDown", "ArrowUp"];
+  const matched = keys.find((key) => isBarePageKey(event, key));
+  if (matched === undefined || cards.length === 0) {
+    return false;
+  }
+  const active = document.activeElement;
+  const buttons = [
+    ...(gridRef.current?.querySelectorAll<HTMLButtonElement>(".card-face") ??
+      []),
+  ];
+  const index = buttons.findIndex((button) => button === active);
+  const width = gridRef.current?.clientWidth ?? 280;
+  const cols = Math.max(1, Math.floor((width + 16) / 296));
+  let next = index === -1 ? 0 : index;
+  if (matched === "ArrowRight") {
+    next = Math.min(buttons.length - 1, next + 1);
+  } else if (matched === "ArrowLeft") {
+    next = Math.max(0, next - 1);
+  } else if (matched === "ArrowDown") {
+    next = Math.min(buttons.length - 1, next + cols);
+  } else {
+    next = Math.max(0, next - cols);
+  }
+  event.preventDefault();
+  buttons[next]?.focus();
+  void setConfigId;
+  return true;
 }
 
 function PaymentGroup({
@@ -492,15 +671,21 @@ function PaymentGroup({
                 <strong dir="auto">{account?.display_name ?? "Card"}</strong>
                 <span className="muted">
                   {" "}
-                  {last4Label(account?.last4) ?? ""} · {statusLabel(due, today)}{" "}
-                  · {dayMonthLabel(due.due_date)}
+                  {last4Label(account?.last4) ?? ""}
+                </span>
+                <span className="due-line-status">
+                  <StatusDot status={due.status} /> {statusLabel(due, today)} ·{" "}
+                  {dayMonthLabel(due.due_date)}
+                </span>
+                <span className="muted">
+                  {sourceLabel(due.source.due_date)}
                 </span>
               </button>
               <span className="due-amount">{dueAmountLine(due)}</span>
-              {due.status !== "paid" ? (
+              {urgent ? (
                 <Button
-                  variant={urgent ? "primary" : "outline"}
-                  className={urgent ? "mark-paid is-urgent" : "mark-paid"}
+                  variant="primary"
+                  className="mark-paid is-urgent"
                   onClick={() => onMarkPaid(due.id)}
                 >
                   Mark paid
@@ -511,62 +696,5 @@ function PaymentGroup({
         })}
       </div>
     </section>
-  );
-}
-
-function AddAccountDialog({
-  accounts,
-  adapters,
-  saving,
-  narrow,
-  onClose,
-  onCreateAccount,
-}: {
-  accounts: FinancialAccount[];
-  adapters: StatementAdapter[];
-  saving: boolean;
-  narrow: boolean;
-  onClose: () => void;
-  onCreateAccount: (input: CreateFinancialAccountInput) => Promise<void>;
-}) {
-  const panelRef = useRef<HTMLDivElement>(null);
-  useDialogFocus(panelRef);
-  useBackgroundInert(narrow);
-  return (
-    <>
-      <button
-        className={
-          narrow ? "accounts-sheet-backdrop" : "accounts-drawer-backdrop"
-        }
-        type="button"
-        aria-label="Close add account"
-        onClick={onClose}
-      />
-      <div
-        ref={panelRef}
-        className={narrow ? "accounts-sheet" : "accounts-drawer"}
-        role="dialog"
-        tabIndex={-1}
-        aria-modal="true"
-        aria-label="Add account"
-      >
-        {narrow ? <div className="accounts-sheet-handle" /> : null}
-        <div className="accounts-config-head">
-          <h2>Add account</h2>
-          <Button variant="ghost" onClick={onClose}>
-            Close
-          </Button>
-        </div>
-        <div className="accounts-config-body">
-          <AccountsPanel
-            accounts={accounts}
-            adapters={adapters}
-            saving={saving}
-            onCreateAccount={onCreateAccount}
-            mode="form"
-          />
-        </div>
-      </div>
-    </>
   );
 }

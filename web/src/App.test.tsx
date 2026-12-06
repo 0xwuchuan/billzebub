@@ -501,7 +501,7 @@ describe("App", () => {
       mockWorkspace({ transactions: [], reviews: [], categories: [] }),
     );
     render(<App />);
-    expect(await screen.findByText("Accounts moved →")).toBeInTheDocument();
+    expect(await screen.findByText("Go to Accounts →")).toBeInTheDocument();
     expect(
       screen.queryByRole("heading", { name: "Appearance" }),
     ).not.toBeInTheDocument();
@@ -1203,23 +1203,18 @@ describe("App", () => {
     expect(screen.getByText(/Citi PremierMiles • 8899/)).toBeInTheDocument();
     expect(screen.queryByText(/Sy•/)).not.toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: "Accounts moved →" }));
+    fireEvent.click(screen.getByRole("button", { name: "Go to Accounts →" }));
     expect(
-      await screen.findByRole("button", { name: "Add" }),
+      await screen.findByRole("button", { name: /^\+ Add card/ }),
     ).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Add" }));
-    fireEvent.change(await screen.findByLabelText("Kind"), {
-      target: { value: "paylah" },
-    });
-    fireEvent.change(screen.getByLabelText("Slug"), {
-      target: { value: "synthetic-paylah" },
-    });
-    fireEvent.change(screen.getByLabelText("Display name"), {
+    fireEvent.click(screen.getByRole("button", { name: /^\+ Add card/ }));
+    fireEvent.change(await screen.findByLabelText("Name"), {
       target: { value: "Synthetic PayLah" },
     });
-    fireEvent.click(
-      screen.getByRole("button", { name: "Create Financial Account" }),
-    );
+    fireEvent.change(screen.getByLabelText("Issuer"), {
+      target: { value: "dbs-credit-card" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => {
       expect(fetchMock).toHaveBeenCalledWith(
         "/api/v1/financial-accounts",
@@ -1229,8 +1224,9 @@ describe("App", () => {
             slug: "synthetic-paylah",
             display_name: "Synthetic PayLah",
             institution: "dbs",
-            kind: "paylah",
+            kind: "credit_card",
             default_currency: "SGD",
+            statement_adapter_key: "dbs-credit-card",
           }),
         }),
       );

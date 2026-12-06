@@ -16,6 +16,8 @@ import {
   tileStatusLabel,
   truncatePushTitle,
   upcomingStripItems,
+  isPaidThisCycle,
+  paymentsInWindow,
 } from "./cardDue";
 
 const today = new Date(2026, 11, 6);
@@ -91,7 +93,7 @@ describe("card due helpers", () => {
 
   it("formats amounts in SGD", () => {
     expect(formatDueAmount("1234.56", "SGD")).toBe("SGD 1,234.56");
-    expect(formatDueAmount(null)).toBe("-");
+    expect(formatDueAmount(null)).toBe("—");
   });
 
   it("labels sources with the brief copy", () => {
@@ -105,7 +107,7 @@ describe("card due helpers", () => {
       "Due today",
     );
     expect(statusLabel(due("2", "a", "2026-12-03", "overdue"), today)).toBe(
-      "Overdue 3 days",
+      "Overdue 3 days · was Thu 3 Dec",
     );
     expect(statusLabel(due("3", "a", "2026-12-11", "upcoming"), today)).toBe(
       "in 5 days",
@@ -214,13 +216,31 @@ describe("card due helpers", () => {
     const paid = [account("a", "paid-card")];
     const paidDue = [due("p", "a", "2026-12-01", "paid")];
     expect(stripEmptyReason(paid, paidDue, today)).toBe("all-paid");
-    expect(
-      upcomingStripItems(paid, paidDue, today).every(
-        (item) => item.status === "paid",
-      ),
-    ).toBe(true);
+    expect(upcomingStripItems(paid, paidDue, today)).toEqual([]);
     const later = [due("l", "a", "2026-12-28", "upcoming")];
     expect(stripEmptyReason(paid, later, today)).toBe("none-upcoming");
+  });
+
+  it("never treats paid history as upcoming", () => {
+    const cards = [account("a", "history")];
+    const dues = [
+      due("sep", "a", "2026-09-04", "paid"),
+      due("now", "a", "2026-12-15", "upcoming"),
+    ];
+    const items = upcomingStripItems(cards, dues, today);
+    expect(items.map((item) => item.id)).toEqual(["now"]);
+    expect(isPaidThisCycle(dues[0]!, today)).toBe(false);
+    const groups = paymentsInWindow(
+      [...dues, due("aug", "a", "2026-08-01", "paid")],
+      today,
+    );
+    expect(groups.attention).toEqual([]);
+    expect(groups.upcoming.map((item) => item.id)).toEqual(["now"]);
+    expect(groups.paid.map((item) => item.id)).toEqual(["sep"]);
+  });
+
+  it("uses an em dash when the amount is missing", () => {
+    expect(formatDueAmount(null)).toBe("—");
   });
 
   it("caps push titles at 20 characters", () => {

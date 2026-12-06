@@ -27,6 +27,7 @@ import {
   type Route,
 } from "./lib/route";
 import { gatesMet } from "./lib/setup";
+import { draftToCreateInput } from "./lib/accountsDraft";
 import { AccountsPage } from "./pages/AccountsPage";
 import { ImportsPage } from "./pages/ImportsPage";
 import { OnboardingPage } from "./pages/OnboardingPage";
@@ -269,7 +270,9 @@ export function App() {
         transactionCount={workspace.workspace.transactions.items.length}
         reviewCount={workspace.workspace.reviews.length}
         blockingCount={blockingCount}
-        onCreateAccount={workspace.addAccount}
+        onCreateAccount={async (input) => {
+          await workspace.addAccount(input);
+        }}
         onAddAlias={workspace.addWalletAlias}
         onCreateCategory={workspace.addCategory}
         onIssueToken={workspace.addToken}
@@ -386,7 +389,11 @@ export function App() {
               go({ page: "accounts", ...emptyRoute });
             }}
             onMarkPaid={(id) => {
-              void payments.markPaid(id);
+              const due = payments.dues.find((item) => item.id === id);
+              const account = paymentAccounts.find(
+                (item) => item.id === due?.financial_account_id,
+              );
+              void payments.markPaid(id, undefined, account?.display_name);
             }}
           />
         ) : null}
@@ -651,7 +658,11 @@ export function App() {
               go({ page: "settings", ...emptyRoute });
             }}
             onMarkPaid={(id, amount) => {
-              void payments.markPaid(id, amount);
+              const due = payments.dues.find((item) => item.id === id);
+              const account = paymentAccounts.find(
+                (item) => item.id === due?.financial_account_id,
+              );
+              void payments.markPaid(id, amount, account?.display_name);
             }}
             onUndoPaid={(id) => {
               void payments.undoPaid(id);
@@ -705,6 +716,7 @@ export function App() {
                   today,
                 ),
               };
+              const digits = draft.last4.replace(/\D/g, "").slice(-4);
               if (fixtureOnAccounts) {
                 return;
               }
@@ -712,10 +724,62 @@ export function App() {
                 display_name: draft.display_name,
                 active: draft.active,
                 card_payment,
+                ...(digits !== "" && digits !== (account.last4 ?? "")
+                  ? { statement_account_identifier: digits }
+                  : {}),
               });
               await payments.reload();
             }}
-            onCreateAccount={workspace.addAccount}
+            onCreateFromDraft={async (draft) => {
+              const input = draftToCreateInput(
+                draft,
+                workspace.workspace.adapters,
+              );
+              const created = await workspace.addAccount(input);
+              if (created === null) {
+                throw new Error(
+                  "Example data stays in the browser. Nothing was written.",
+                );
+              }
+              const closeDay =
+                draft.statement_close_day === ""
+                  ? null
+                  : Number(draft.statement_close_day);
+              const dueDay =
+                draft.due_day_of_month === ""
+                  ? null
+                  : Number(draft.due_day_of_month);
+              const after =
+                draft.due_days_after_close === ""
+                  ? null
+                  : Number(draft.due_days_after_close);
+              await workspace.updateAccount(created.id, {
+                active: draft.active,
+                card_payment: {
+                  network: draft.network === "" ? null : draft.network,
+                  colour: draft.colour,
+                  statement_close_day: Number.isFinite(closeDay)
+                    ? closeDay
+                    : null,
+                  due_rule_kind: draft.due_rule_kind,
+                  due_day_of_month:
+                    draft.due_rule_kind === "fixed_day" &&
+                    Number.isFinite(dueDay)
+                      ? dueDay
+                      : null,
+                  due_days_after_close:
+                    draft.due_rule_kind === "days_after_close" &&
+                    Number.isFinite(after)
+                      ? after
+                      : null,
+                  reminders_enabled: draft.reminders_enabled,
+                  remind_on_due_day: draft.remind_on_due_day,
+                  remind_when_overdue: draft.remind_when_overdue,
+                  reminder_lead_days: draft.reminder_lead_days,
+                },
+              });
+              await payments.reload();
+            }}
           />
         ) : null}
         {route.page === "settings" ? (
@@ -728,7 +792,9 @@ export function App() {
             issuedToken={workspace.issuedToken}
             coverage={workspace.workspace.coverage}
             saving={workspace.saving}
-            onCreateAccount={workspace.addAccount}
+            onCreateAccount={async (input) => {
+              await workspace.addAccount(input);
+            }}
             onAddAlias={workspace.addWalletAlias}
             transactions={workspace.workspace.transactions.items}
             month={today.toISOString().slice(0, 7)}
@@ -762,10 +828,14 @@ export function App() {
       {dueNotice !== null ? (
         <DueUndoToast
           message={dueNotice.message}
-          onUndo={() => {
-            dueNotice.undo?.();
-            setDueNotice(null);
-          }}
+          {...(dueNotice.undo === undefined
+            ? {}
+            : {
+                onUndo: () => {
+                  dueNotice.undo?.();
+                  setDueNotice(null);
+                },
+              })}
         />
       ) : toast !== "" ? (
         <div className="toast" role="status">

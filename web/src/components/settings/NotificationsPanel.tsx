@@ -70,7 +70,19 @@ export function NotificationsPanel({
   const [testResult, setTestResult] = useState<string | null>(null);
   const [testing, setTesting] = useState(false);
   const [waiting, setWaiting] = useState(false);
-  const thisDeviceId = devices[0]?.id ?? null;
+  const [checking, setChecking] = useState(false);
+  const [thisDeviceId, setThisDeviceId] = useState<string | null>(() => {
+    if (fixture || forced === "granted") {
+      return FIXTURE_DEVICES[0]?.id ?? null;
+    }
+    if (typeof sessionStorage === "undefined") {
+      return null;
+    }
+    return sessionStorage.getItem("bz-this-push-device");
+  });
+  const [needsReenable, setNeedsReenable] = useState(false);
+  const [removingId, setRemovingId] = useState<string | null>(null);
+  const thisDevice = devices.find((item) => item.id === thisDeviceId);
 
   useEffect(() => {
     if (forced !== null || fixture) {
@@ -139,6 +151,9 @@ export function NotificationsPanel({
         keys: { p256dh: json.keys.p256dh, auth: json.keys.auth },
         user_agent: navigator.userAgent,
       });
+      setThisDeviceId(device.id);
+      sessionStorage.setItem("bz-this-push-device", device.id);
+      setNeedsReenable(false);
       setDevices((current) => [
         device,
         ...current.filter((item) => item.id !== device.id),
@@ -156,6 +171,19 @@ export function NotificationsPanel({
     }
   }
 
+  async function refetchDevices() {
+    if (fixture || forced !== null) {
+      return devices;
+    }
+    try {
+      const listed = await getPushSubscriptions();
+      setDevices(listed);
+      return listed;
+    } catch {
+      return devices;
+    }
+  }
+
   async function sendTest(id: string) {
     setTesting(true);
     setTestResult("Sending…");
@@ -166,28 +194,65 @@ export function NotificationsPanel({
       }
       await testPushSubscription(id);
       setTestResult("Sent just now — look for it on your lock screen");
+      await refetchDevices();
     } catch (error) {
-      const message =
-        error instanceof ApiError
-          ? error.message
-          : "Couldn't send a test notification. Try again.";
-      setTestResult(message);
+      const code = error instanceof ApiError ? error.code : null;
+      if (code === "subscription_gone" || code === "subscription_disabled") {
+        setNeedsReenable(true);
+        setTestResult("This device needs re-enabling");
+      } else {
+        setTestResult(
+          error instanceof ApiError
+            ? error.message
+            : "Couldn't send a test notification. Try again.",
+        );
+      }
+      await refetchDevices();
     } finally {
       setTesting(false);
     }
   }
 
+  async function sendTestToAll() {
+    setTesting(true);
+    setTestResult("Sending…");
+    const targets = devices.filter((item) => !item.disabled_at);
+    if (fixture || forced !== null) {
+      setTestResult(`Test sent to ${targets.length} devices · just now`);
+      setTesting(false);
+      return;
+    }
+    const results = await Promise.allSettled(
+      targets.map((item) => testPushSubscription(item.id)),
+    );
+    const failed = results.filter((item) => item.status === "rejected").length;
+    if (failed === 0) {
+      setTestResult(`Test sent to ${targets.length} devices · just now`);
+    } else {
+      setTestResult(`failed on ${failed}: Remove it`);
+    }
+    await refetchDevices();
+    setTesting(false);
+  }
+
   async function removeDevice(device: PushDevice) {
+    if (removingId !== device.id) {
+      setRemovingId(device.id);
+      return;
+    }
+    setRemovingId(null);
     const previous = devices;
     setDevices((current) => current.filter((item) => item.id !== device.id));
-    onNotice(`${device.name} removed`, () => {
-      setDevices(previous);
-    });
+    if (thisDeviceId === device.id) {
+      setThisDeviceId(null);
+    }
     if (fixture || forced !== null) {
+      onNotice(`${device.name} removed`);
       return;
     }
     try {
       await deletePushSubscription(device.id);
+      onNotice(`${device.name} removed`);
     } catch (error) {
       setDevices(previous);
       onNotice(
@@ -211,11 +276,24 @@ export function NotificationsPanel({
       <div className="accounts-notify">
         {desktopCopy}
         {devices.length > 0 ? (
-          <DeviceList
-            devices={devices}
-            thisDeviceId={null}
-            onRemove={removeDevice}
-          />
+          <>
+            <Button
+              variant="outline"
+              disabled={testing || devices.every((item) => item.disabled_at)}
+              onClick={() => {
+                void sendTestToAll();
+              }}
+            >
+              {testing ? "Sending…" : "Send test to all devices"}
+            </Button>
+            {testResult !== null ? <p role="status">{testResult}</p> : null}
+            <DeviceList
+              devices={devices}
+              thisDeviceId={null}
+              removingId={removingId}
+              onRemove={removeDevice}
+            />
+          </>
         ) : (
           <p className="muted">No iPhone is subscribed yet.</p>
         )}
@@ -260,17 +338,22 @@ export function NotificationsPanel({
         </div>
         <Button
           variant="outline"
+          disabled={checking}
           onClick={() => {
             if (forced !== null) {
               return;
             }
-            const permission = Notification.permission;
-            if (permission === "granted") {
-              setLiveView("granted");
-            }
+            setChecking(true);
+            window.setTimeout(() => {
+              const permission = Notification.permission;
+              if (permission === "granted") {
+                setLiveView("granted");
+              }
+              setChecking(false);
+            }, 0);
           }}
         >
-          Check again
+          {checking ? "Checking…" : "Check again"}
         </Button>
       </div>
     );
@@ -290,27 +373,46 @@ export function NotificationsPanel({
             ? "Waiting for iOS…"
             : "Turn on notifications on this iPhone"}
         </Button>
+        <p className="muted">
+          Reminders arrive at 9:00 AM Singapore time on this iPhone, once you
+          allow notifications.
+        </p>
       </div>
     );
   }
 
   return (
     <div className="accounts-notify">
-      <div className="accounts-notify-banner is-success">
-        Notifications are on for this iPhone · Reminders arrive at 9:00 AM
-        Singapore time
-      </div>
-      <Button
-        variant="outline"
-        disabled={testing || thisDeviceId === null}
-        onClick={() => {
-          if (thisDeviceId !== null) {
-            void sendTest(thisDeviceId);
-          }
-        }}
+      <div
+        className={`accounts-notify-banner ${needsReenable || thisDevice?.disabled_at ? "is-warning" : "is-success"}`}
       >
-        {testing ? "Sending…" : "Send test notification"}
-      </Button>
+        {needsReenable || thisDevice?.disabled_at
+          ? "This device needs re-enabling before reminders will arrive."
+          : "Notifications are on for this iPhone · Reminders arrive at 9:00 AM Singapore time"}
+      </div>
+      {needsReenable || thisDevice?.disabled_at ? (
+        <Button
+          variant="primary"
+          disabled={waiting}
+          onClick={() => {
+            void enableNotifications();
+          }}
+        >
+          Re-enable
+        </Button>
+      ) : (
+        <Button
+          variant="outline"
+          disabled={testing || thisDeviceId === null}
+          onClick={() => {
+            if (thisDeviceId !== null) {
+              void sendTest(thisDeviceId);
+            }
+          }}
+        >
+          {testing ? "Sending…" : "Send test notification"}
+        </Button>
+      )}
       {testResult !== null ? (
         <div
           className={`accounts-notify-banner ${testResult.startsWith("Sent") ? "is-success" : "is-danger"}`}
@@ -322,6 +424,7 @@ export function NotificationsPanel({
       <DeviceList
         devices={devices}
         thisDeviceId={thisDeviceId}
+        removingId={removingId}
         onRemove={removeDevice}
       />
     </div>
@@ -331,10 +434,12 @@ export function NotificationsPanel({
 function DeviceList({
   devices,
   thisDeviceId,
+  removingId,
   onRemove,
 }: {
   devices: PushDevice[];
   thisDeviceId: string | null;
+  removingId: string | null;
   onRemove: (device: PushDevice) => void;
 }) {
   return (
@@ -357,7 +462,7 @@ function DeviceList({
               </p>
             </div>
             <Button variant="ghost" onClick={() => onRemove(device)}>
-              Remove
+              {removingId === device.id ? "Confirm remove" : "Remove"}
             </Button>
           </li>
         ))}

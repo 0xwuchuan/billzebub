@@ -3170,7 +3170,9 @@ button.coverage-chip {
 
   /* Dock height excludes the safe area; the inset is added once below. */
   body:has(.merchant-save-dock) [data-agentation-toolbar],
-  body:has(.merchant-save-dock) .dev-fixture-switch {
+  body:has(.merchant-save-dock) .dev-fixture-switch,
+  body:has(.accounts-save-dock) [data-agentation-toolbar],
+  body:has(.accounts-save-dock) .dev-fixture-switch {
     bottom: calc(
       var(--merchant-save-dock-height) + 12px + env(safe-area-inset-bottom, 0px)
     );
