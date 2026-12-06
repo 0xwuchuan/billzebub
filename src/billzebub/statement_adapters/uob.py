@@ -74,7 +74,7 @@ def uob_credit_card_adapter(*, bank: type[Any] = Uob) -> MonopolyStatementAdapte
     """Build the versioned UOB adapter used by the worker registry."""
     return MonopolyStatementAdapter(
         key="uob-credit-card",
-        adapter_version="uob-credit-3",
+        adapter_version="uob-credit-4",
         institution="uob",
         definition=MonopolyAdapterDefinition(
             bank=bank,
@@ -119,7 +119,7 @@ def _selection(
         "opening_balance",
     )
     closing_balance = _single_balance(lines, _CLOSING_BALANCE_PATTERN, "closing_balance")
-    facts = _payment_facts(statement, section.card_number[-4:], len(sections))
+    facts = _payment_facts(statement, section.card_number[-4:], len(sections), statement_date)
     account_digest = hashlib.sha256(section.card_number.encode()).hexdigest()[:16]
     if facts.amount_to_pay is not None and Decimal(closing_balance) != facts.amount_to_pay:
         logger.warning("amount_to_pay differs from closing_balance")
@@ -161,11 +161,18 @@ def _all_lines(statement: Any) -> list[str]:
     return [line for page in statement.pages for line in page.lines]
 
 
-def _payment_facts(statement: Any, last4: str, card_count: int) -> _PaymentFacts:
+def _payment_facts(
+    statement: Any,
+    last4: str,
+    card_count: int,
+    statement_date: date,
+) -> _PaymentFacts:
     lines = _all_lines(statement)
-    due_date = optional_due_date(lines, r"Due\s+Date") or optional_due_date(
-        lines, r"Please\s+pay\s+by"
-    )
+    # The due date is one statement-level value shared by every card: the page 1
+    # Payment Summary column, with the payment slip's "Please pay by" as fallback.
+    due_date = optional_due_date(
+        lines, r"(?:Payment\s+)?Due\s+Date", after=statement_date
+    ) or optional_due_date(lines, r"Please\s+pay\s+by", after=statement_date)
     from_summary = _card_rows(lines, r"Amount\s+to\s+Pay\s+SGD")
     from_slip = _card_rows(lines, r"ACCOUNT\s+NUMBERS")
     row = from_summary.get(last4) or from_slip.get(last4)
@@ -181,8 +188,8 @@ def _card_rows(lines: list[str], header: str) -> dict[str, tuple[Decimal, Decima
     found: dict[str, tuple[Decimal, Decimal]] = {}
     in_table = False
     pattern = re.compile(header, re.IGNORECASE)
-    for line in lines:
-        if pattern.search(line):
+    for index, line in enumerate(lines):
+        if pattern.search(line) or _wrapped_summary_header(lines, index, header):
             in_table = True
             continue
         if not in_table:
@@ -198,6 +205,21 @@ def _card_rows(lines: list[str], header: str) -> dict[str, tuple[Decimal, Decima
             continue
         found.setdefault(card.group(1)[-4:], (amounts[0], amounts[1]))
     return found
+
+
+_WRAPPED_SUMMARY_FIRST = re.compile(r"Amount\s+to\s*(?:\s{2,}\S.*)?$", re.IGNORECASE)
+_WRAPPED_SUMMARY_SECOND = re.compile(r"\bPay\s+SGD\b", re.IGNORECASE)
+
+
+def _wrapped_summary_header(lines: list[str], index: int, header: str) -> bool:
+    """The Summary table header printed over two rows: ``Amount to`` above ``Pay SGD``."""
+    if re.search(header, "Amount to Pay SGD", re.IGNORECASE) is None:
+        return False
+    return (
+        _WRAPPED_SUMMARY_FIRST.search(lines[index]) is not None
+        and index + 1 < len(lines)
+        and _WRAPPED_SUMMARY_SECOND.search(lines[index + 1]) is not None
+    )
 
 
 def _account_identifiers(statement: Any) -> tuple[str, ...]:

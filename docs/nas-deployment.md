@@ -116,10 +116,22 @@ key configuration disables push. `BILLZEBUB_REMINDER_HOUR` defaults to 9 in
 Asia/Singapore. The worker needs HTTPS egress to the push service. The static
 build serves `public/sw.js` at `/sw.js`; browser registration is added separately.
 
-The payment metadata adapters are `citi-credit-6`, `dbs-credit-2`, and
-`uob-credit-3` (with the existing Monopoly version prefix). Citi also stores
+The payment metadata adapters are `citi-credit-7`, `dbs-credit-3`, and
+`uob-credit-4` (with the existing Monopoly version prefix). Citi also stores
 optional amount past due on the Extraction; UOB scopes payment facts to each
-card in a combined statement.
+card in a combined statement. Payment labels are read from `pdftotext` layout
+lines by column: a label may follow unrelated text on its line, and its value
+may be beside it or under it in the same column.
+
+Check the adapters against real PDFs before any `--apply`. The probe is read-only
+(no database, inbox or artifact writes) and prints, per card, which fields were
+found plus dates and amounts, never rows, descriptions or card numbers:
+
+```
+python -m billzebub.statement_probe [--account <last4>] [--password-env NAME] FILE.pdf ...
+```
+
+`--account` is only for Citi statements that print no card number.
 
 Preview the latest statement per card with `billzebub statements reextract-latest
 --all`, or use `--account <id>` for one card. Add `--apply` to use the existing

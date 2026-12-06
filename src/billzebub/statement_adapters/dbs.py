@@ -51,7 +51,7 @@ def dbs_credit_card_adapter(*, bank: type[Any] = Dbs) -> MonopolyStatementAdapte
     """Build the versioned DBS adapter used by the worker registry."""
     return MonopolyStatementAdapter(
         key="dbs-credit-card",
-        adapter_version="dbs-credit-2",
+        adapter_version="dbs-credit-3",
         institution="dbs",
         definition=MonopolyAdapterDefinition(
             bank=bank,
@@ -103,8 +103,10 @@ def _metadata(statement: Any) -> MonopolyStatementMetadata:
         currency="SGD",
         opening_balance_text=opening_balance,
         closing_balance_text=closing_balance,
-        payment_due_date=optional_due_date(lines, r"PAYMENT\s+DUE\s+DATE"),
-        minimum_due=optional_amount(lines, r"(?:Monthly\s+)?MINIMUM\s+PAYMENT", "minimum_due"),
+        payment_due_date=optional_due_date(lines, r"PAYMENT\s+DUE\s+DATE", after=statement_date),
+        # "Monthly Minimum Payment" is a different, standing figure; the matcher
+        # only accepts the label when nothing but other labels precede it.
+        minimum_due=optional_amount(lines, r"MINIMUM\s+PAYMENT", "minimum_due"),
     )
 
 

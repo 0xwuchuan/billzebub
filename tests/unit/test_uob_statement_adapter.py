@@ -113,7 +113,7 @@ def test_uob_adapter_fails_closed_for_an_unconfigured_card(tmp_path: Path) -> No
 
 
 def test_uob_adapter_version_includes_monopoly_and_billzebub_versions() -> None:
-    assert uob_credit_card_adapter().version == "monopoly-0.21.6+uob-credit-3"
+    assert uob_credit_card_adapter().version == "monopoly-0.21.6+uob-credit-4"
 
 
 def test_uob_adapter_does_not_strip_mid_string_ref_no(tmp_path: Path) -> None:
