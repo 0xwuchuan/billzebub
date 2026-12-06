@@ -38,7 +38,7 @@ import {
 } from "../api";
 import { useFixtureMode, type FixtureMode } from "../dev/fixtureMode";
 import { defaultCardPayment } from "../lib/cardDue";
-import { messageFor } from "../lib/labels";
+import { messageFor, saveErrorMessage } from "../lib/labels";
 
 export type UpdateAccountResult =
   { ok: true; account: FinancialAccount } | { ok: false; error: string };
@@ -377,9 +377,8 @@ export function useWorkspace() {
       }));
       return { ok: true, account };
     } catch (requestError) {
-      const message = messageFor(requestError);
-      setError(message);
-      return { ok: false, error: message };
+      // The drawer shows this; don't also raise the page-top banner behind the scrim.
+      return { ok: false, error: saveErrorMessage(requestError) };
     } finally {
       setSaving(null);
     }

@@ -424,13 +424,13 @@ export function stripEmptyCopy(
   if (reason === "all-paid") {
     return {
       title: `All card payments paid up${next}`,
-      action: "All payments →",
+      action: "",
     };
   }
   if (reason === "none-upcoming") {
     return {
       title: `Nothing due in the next 14 days${next}`,
-      action: "All payments →",
+      action: "",
     };
   }
   return null;

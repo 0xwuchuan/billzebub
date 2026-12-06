@@ -54,6 +54,11 @@ describe("UpcomingStrip", () => {
         />,
       );
       expect(screen.getByText(new RegExp(copy))).toBeInTheDocument();
+      if (shot === "all-paid" || shot === "none-upcoming") {
+        expect(
+          screen.getAllByRole("button", { name: "All payments →" }),
+        ).toHaveLength(1);
+      }
       if (shot === "all-paid") {
         expect(screen.queryByText("Paid 1 Dec")).not.toBeInTheDocument();
       }

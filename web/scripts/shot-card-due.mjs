@@ -6,7 +6,7 @@ const root = new URL("../..", import.meta.url).pathname;
 const mockDir = "/workspace/billzebub-redesign/card-due-reminders";
 const dests = [
   join(root, "docs/card-due-reminders"),
-  "/workspace/billzebub-redesign/card-due-reminders/forge-pr-r3",
+  "/workspace/billzebub-redesign/card-due-reminders/forge-pr-r4",
 ];
 const origin = process.env.SHOT_ORIGIN ?? "http://127.0.0.1:4179";
 
@@ -249,6 +249,28 @@ for (const viewport of widths) {
   await page.locator("[data-remove-for]").nth(1).click();
   await page.waitForTimeout(200);
   const file = "notifications-remove-confirm-390.png";
+  const first = join(dests[0], file);
+  await page.screenshot({ path: first, fullPage: false });
+  await writeAll(first, dests);
+  console.log("wrote", file);
+  await context.close();
+}
+
+{
+  const context = await browser.newContext({
+    viewport: { width: 1440, height: 900 },
+  });
+  const page = await context.newPage();
+  await page.goto(`${origin}/?data=worst#/accounts`, {
+    waitUntil: "networkidle",
+  });
+  await hideChrome(page);
+  await page.getByRole("button", { name: "Payments" }).click();
+  const markPaid = page.locator(".payment-row .mark-paid.is-urgent").first();
+  await markPaid.waitFor();
+  await markPaid.hover();
+  await page.waitForTimeout(200);
+  const file = "accounts-markpaid-hover-1440.png";
   const first = join(dests[0], file);
   await page.screenshot({ path: first, fullPage: false });
   await writeAll(first, dests);

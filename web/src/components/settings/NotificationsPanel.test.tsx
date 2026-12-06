@@ -120,4 +120,17 @@ describe("NotificationsPanel", () => {
     ).toBeInTheDocument();
     expect(FIXTURE_DEVICES.some((device) => device.disabled_at)).toBe(true);
   });
+
+  it("uses the other device's name or added date in the confirm", () => {
+    render(
+      <NotificationsPanel fixture shot="granted" narrow onNotice={vi.fn()} />,
+    );
+    const buttons = screen.getAllByRole("button", { name: /^Remove / });
+    fireEvent.click(buttons.at(-1)!);
+    expect(
+      screen.getByText(
+        "Remove iPhone added 18 Aug? It will stop getting reminders.",
+      ),
+    ).toBeInTheDocument();
+  });
 });

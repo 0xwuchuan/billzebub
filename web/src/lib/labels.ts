@@ -258,3 +258,55 @@ export function messageFor(error: unknown): string {
     ? error.message
     : "The local workspace is unavailable. Check the API and refresh.";
 }
+
+const ISSUER_ACRONYMS = new Set(["dbs", "uob", "ocbc", "hsbc", "cimb"]);
+
+/** Short, human issuer name: "citi" → "Citi", "dbs" → "DBS". */
+export function issuerLabel(institution: string): string {
+  const trimmed = institution.trim();
+  if (trimmed === "") {
+    return "";
+  }
+  if (ISSUER_ACRONYMS.has(trimmed.toLowerCase())) {
+    return trimmed.toUpperCase();
+  }
+  const [first = "", ...rest] = trimmed;
+  return `${first.toUpperCase()}${rest.join("").toLowerCase()}`;
+}
+
+const GENERIC_SAVE = new Set(
+  [
+    "Invalid request",
+    "invalid_request",
+    "Bad Request",
+    "Validation Error",
+    "Validation error",
+  ].map((item) => item.toLowerCase()),
+);
+
+export const SAVE_ERROR_COPY = "Couldn't save. Check the fields and try again.";
+
+/** Footer copy for a failed card save: keep field-specific messages, rewrite titles. */
+export function saveErrorMessage(error: unknown): string {
+  const message =
+    error instanceof Error && error.message.trim() !== ""
+      ? error.message.trim()
+      : messageFor(error);
+  if (GENERIC_SAVE.has(message.toLowerCase())) {
+    return SAVE_ERROR_COPY;
+  }
+  return message;
+}
+
+export function removeDeviceCopy(
+  device: { name: string; created_at: string },
+  isThis: boolean,
+): string {
+  if (isThis) {
+    return "Remove this iPhone? It will stop getting reminders.";
+  }
+  if (device.name.toLowerCase() === "iphone") {
+    return `Remove iPhone added ${dayMonthLabel(device.created_at.slice(0, 10))}? It will stop getting reminders.`;
+  }
+  return `Remove this ${device.name}? It will stop getting reminders.`;
+}

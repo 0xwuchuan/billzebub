@@ -1211,9 +1211,7 @@ describe("App", () => {
     fireEvent.change(await screen.findByLabelText("Name"), {
       target: { value: "Synthetic PayLah" },
     });
-    fireEvent.change(screen.getByLabelText("Issuer"), {
-      target: { value: "dbs-credit-card" },
-    });
+    fireEvent.click(screen.getByRole("option", { name: "DBS" }));
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => {
       expect(fetchMock).toHaveBeenCalledWith(

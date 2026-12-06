@@ -71,6 +71,11 @@ for (const data of ["one", "worst"]) {
           expect(markBox.width).toBeGreaterThanOrEqual(44);
         }
       }
+      const tabs = page.locator(".accounts-toolbar .accounts-tab-chip");
+      expect(await tabs.count()).toBe(2);
+      for (let index = 0; index < (await tabs.count()); index += 1) {
+        expect((await box(tabs.nth(index))).height).toBeGreaterThanOrEqual(44);
+      }
       const chips = page.locator(".payment-filters .filter-chip");
       for (let index = 0; index < (await chips.count()); index += 1) {
         const chipBox = await box(chips.nth(index));

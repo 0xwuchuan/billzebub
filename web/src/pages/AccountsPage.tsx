@@ -254,7 +254,7 @@ export function AccountsPage({
       <div className="accounts-toolbar">
         <div className="filters" aria-label="Accounts">
           <button
-            className="chip chip-quiet"
+            className="chip chip-quiet accounts-tab-chip"
             type="button"
             aria-pressed={view === "cards"}
             onClick={() => onTab("cards")}
@@ -262,7 +262,7 @@ export function AccountsPage({
             Cards
           </button>
           <button
-            className="chip chip-quiet"
+            className="chip chip-quiet accounts-tab-chip"
             type="button"
             aria-pressed={view === "payments"}
             onClick={() => onTab("payments")}
@@ -470,7 +470,7 @@ export function AccountsPage({
                 aria-pressed={cardFilter === "all"}
                 onClick={() => setCardFilter("all")}
               >
-                All cards
+                <span className="filter-chip-label">All cards</span>
               </button>
               {cards.map((account) => (
                 <button
@@ -480,7 +480,9 @@ export function AccountsPage({
                   aria-pressed={cardFilter === account.id}
                   onClick={() => setCardFilter(account.id)}
                 >
-                  {account.display_name}
+                  <span className="filter-chip-label">
+                    {account.display_name}
+                  </span>
                 </button>
               ))}
               <button
@@ -489,7 +491,7 @@ export function AccountsPage({
                 aria-pressed={hidePaid}
                 onClick={() => setHidePaid((value) => !value)}
               >
-                Hide paid
+                <span className="filter-chip-label">Hide paid</span>
               </button>
             </div>
             <PaymentGroup

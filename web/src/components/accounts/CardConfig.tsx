@@ -13,7 +13,6 @@ import type {
   FinancialAccount,
   StatementAdapter,
 } from "../../api";
-import { ApiError } from "../../api";
 import { isBareKey } from "../../lib/bareKey";
 import {
   AUTO_COLOURS,
@@ -30,7 +29,13 @@ import {
   sourceLabel,
   type CardColour,
 } from "../../lib/cardDue";
-import { dayMonthLabel, isoDate, weekdayDayMonth } from "../../lib/labels";
+import {
+  dayMonthLabel,
+  isoDate,
+  issuerLabel,
+  saveErrorMessage,
+  weekdayDayMonth,
+} from "../../lib/labels";
 import { Button } from "../ui/Button";
 import { AccountsOverlay } from "./AccountsOverlay";
 import { cardFaceVars } from "../../lib/cardFaceStyle";
@@ -166,6 +171,25 @@ function slugFromName(name: string): string {
   return slug === "" ? "card" : slug;
 }
 
+function uniqueIssuers(
+  adapters: { key: string; institution: string }[],
+): { institution: string; adapter: { key: string; institution: string } }[] {
+  const seen = new Set<string>();
+  const items: {
+    institution: string;
+    adapter: { key: string; institution: string };
+  }[] = [];
+  for (const adapter of adapters) {
+    const key = adapter.institution.toLowerCase();
+    if (seen.has(key)) {
+      continue;
+    }
+    seen.add(key);
+    items.push({ institution: adapter.institution, adapter });
+  }
+  return items;
+}
+
 export function CardConfig({
   account,
   adapters = [],
@@ -199,6 +223,7 @@ export function CardConfig({
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [serverError, setServerError] = useState<string | null>(null);
   const [discarding, setDiscarding] = useState(false);
+  const keepEditingRef = useRef<HTMLButtonElement>(null);
   const mode: "add" | "edit" = account === null ? "add" : "edit";
   const dirty = JSON.stringify(draft) !== JSON.stringify(initial);
 
@@ -216,6 +241,13 @@ export function CardConfig({
     }
     onClose();
   }
+
+  useEffect(() => {
+    if (!discarding) {
+      return;
+    }
+    keepEditingRef.current?.focus();
+  }, [discarding]);
 
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
@@ -307,13 +339,7 @@ export function CardConfig({
       }
       onClose();
     } catch (error) {
-      const message =
-        error instanceof ApiError
-          ? error.message
-          : error instanceof Error
-            ? error.message
-            : "Couldn't save this card.";
-      setServerError(message);
+      setServerError(saveErrorMessage(error));
     } finally {
       setSaving(false);
     }
@@ -351,34 +377,52 @@ export function CardConfig({
           <p className="field-error">{errors.display_name}</p>
         ) : null}
       </label>
-      <label className="accounts-field">
-        Issuer
-        {mode === "add" && adapters.length > 0 ? (
-          <select
-            className="select"
-            value={draft.adapter_key}
-            onChange={(event) => {
-              const adapter = adapters.find(
-                (item) => item.key === event.target.value,
-              );
-              setDraft({
-                ...draft,
-                adapter_key: event.target.value,
-                institution: adapter?.institution ?? draft.institution,
-              });
-            }}
+      <div className="accounts-field">
+        <span id="card-issuer-label">Issuer</span>
+        {mode === "edit" ? (
+          <p
+            className="accounts-issuer-readout"
+            aria-labelledby="card-issuer-label"
           >
-            <option value="">Select issuer</option>
-            {adapters.map((adapter) => (
-              <option key={adapter.key} value={adapter.key}>
-                {adapter.institution} · {adapter.key}
-              </option>
-            ))}
-          </select>
+            {issuerLabel(draft.institution) || "—"}
+          </p>
+        ) : adapters.length > 0 ? (
+          <div
+            className="accounts-option-list"
+            role="listbox"
+            aria-labelledby="card-issuer-label"
+            aria-required="true"
+          >
+            {uniqueIssuers(adapters).map((item) => {
+              const selected =
+                draft.adapter_key === item.adapter.key ||
+                (draft.adapter_key === "" &&
+                  draft.institution.toLowerCase() ===
+                    item.institution.toLowerCase());
+              return (
+                <button
+                  key={item.institution}
+                  type="button"
+                  role="option"
+                  aria-selected={selected}
+                  aria-pressed={selected}
+                  onClick={() => {
+                    setDraft({
+                      ...draft,
+                      adapter_key: item.adapter.key,
+                      institution: item.institution,
+                    });
+                  }}
+                >
+                  {issuerLabel(item.institution)}
+                </button>
+              );
+            })}
+          </div>
         ) : (
           <input
+            aria-labelledby="card-issuer-label"
             value={draft.institution}
-            readOnly={mode === "edit"}
             onChange={(event) => {
               setDraft({ ...draft, institution: event.target.value });
             }}
@@ -387,7 +431,7 @@ export function CardConfig({
         {errors.adapter_key ? (
           <p className="field-error">{errors.adapter_key}</p>
         ) : null}
-      </label>
+      </div>
       <label className="accounts-field">
         Last 4
         <input
@@ -701,6 +745,7 @@ export function CardConfig({
         <div className="discard-bar">
           <span>Discard changes?</span>
           <Button
+            ref={keepEditingRef}
             variant="ghost"
             onClick={() => {
               setDiscarding(false);

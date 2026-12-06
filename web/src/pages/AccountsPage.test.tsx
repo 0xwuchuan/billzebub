@@ -117,6 +117,38 @@ describe("AccountsPage", () => {
     );
   });
 
+  it("shows one human footer message for a generic 400 and no page banner", async () => {
+    const onSaveAccount = vi.fn(async () => {
+      throw new Error("Invalid request");
+    });
+    renderPage({ onSaveAccount });
+    fireEvent.click(
+      screen.getAllByRole("button", { name: /Citi PremierMiles/ })[0]!,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Couldn't save. Check the fields and try again.",
+    );
+    expect(screen.queryByText("Invalid request")).not.toBeInTheDocument();
+    expect(screen.queryByRole("alert", { name: "Invalid request" })).toBeNull();
+    expect(
+      screen.getByRole("dialog", { name: "Citi PremierMiles" }),
+    ).toBeInTheDocument();
+  });
+
+  it("moves focus to Keep editing when Esc opens the discard bar", async () => {
+    renderPage();
+    fireEvent.click(
+      screen.getAllByRole("button", { name: /Citi PremierMiles/ })[0]!,
+    );
+    fireEvent.change(screen.getByLabelText("Name"), {
+      target: { value: "Renamed card" },
+    });
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.getByText("Discard changes?")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Keep editing" })).toHaveFocus();
+  });
+
   it("leaves Enter to a focused Mark paid button but still opens the row from the page", () => {
     const onOpenPayment = vi.fn();
     renderPage({ tab: "payments", onOpenPayment });

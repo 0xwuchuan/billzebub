@@ -14,7 +14,7 @@ import {
   readNotifyShot,
   type NotifyShot,
 } from "../../dev/cardDueFixture";
-import { dayMonthLabel } from "../../lib/labels";
+import { dayMonthLabel, removeDeviceCopy } from "../../lib/labels";
 import {
   readCachedDeviceId,
   resolvePushIdentity,
@@ -189,6 +189,7 @@ export function NotificationsPanel({
       setThisDeviceId(device.id);
       writeCachedDeviceId(device.id);
       setNeedsReenable(false);
+      setTestResult(null);
       setDevicesLoaded(true);
       setDevices((current) => [
         device,
@@ -589,7 +590,7 @@ function DeviceList({
                 }
               }}
             >
-              <p>Remove this iPhone? It will stop getting reminders.</p>
+              <p>{removeDeviceCopy(device, device.id === thisDeviceId)}</p>
               <div className="device-confirm-actions">
                 <Button
                   variant="ghost"
