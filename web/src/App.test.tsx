@@ -91,7 +91,6 @@ afterEach(() => {
   window.localStorage.clear();
   window.sessionStorage.clear();
   window.location.hash = "";
-  document.documentElement.removeAttribute("data-theme");
   document.documentElement.style.colorScheme = "";
 });
 
@@ -459,9 +458,6 @@ describe("App", () => {
     );
     expect(document.querySelector(".rail")).not.toBeNull();
     expect(document.querySelector("main.stage")).not.toBeNull();
-    expect(
-      screen.getAllByRole("button", { name: "Switch to light theme" }).length,
-    ).toBeGreaterThan(0);
     fireEvent.click(
       screen.getByRole("button", { name: "Open navigation", hidden: true }),
     );
@@ -497,36 +493,18 @@ describe("App", () => {
     });
   });
 
-  it("toggles light and dark theme and persists the choice", async () => {
+  it("has no Appearance section in Settings", async () => {
     seedOnboarded();
-    window.location.hash = "#/overview";
+    window.location.hash = "#/settings";
     vi.stubGlobal(
       "fetch",
       mockWorkspace({ transactions: [], reviews: [], categories: [] }),
     );
-
     render(<App />);
-
-    expect(await screen.findByText("Billzebub")).toBeInTheDocument();
-    expect(document.documentElement.dataset.theme).toBe("dark");
-    const toLight = screen.getAllByRole("button", {
-      name: "Switch to light theme",
-    })[0];
-    if (toLight === undefined) {
-      throw new Error("theme toggle missing");
-    }
-    fireEvent.click(toLight);
-    expect(document.documentElement.dataset.theme).toBe("light");
-    expect(window.localStorage.getItem("bz.theme")).toBe("light");
-    const toDark = screen.getAllByRole("button", {
-      name: "Switch to dark theme",
-    })[0];
-    if (toDark === undefined) {
-      throw new Error("theme toggle missing");
-    }
-    fireEvent.click(toDark);
-    expect(document.documentElement.dataset.theme).toBe("dark");
-    expect(window.localStorage.getItem("bz.theme")).toBe("dark");
+    expect(await screen.findByText("Financial Accounts")).toBeInTheDocument();
+    expect(
+      screen.queryByRole("heading", { name: "Appearance" }),
+    ).not.toBeInTheDocument();
   });
 
   it("advances to the next categorization Review after assign", async () => {

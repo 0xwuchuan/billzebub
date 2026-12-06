@@ -56,6 +56,17 @@ export function isExpense(transaction: Transaction): boolean {
   return transaction.kind === "expense";
 }
 
+const MONEY_IN_KINDS: ReadonlySet<string> = new Set([
+  "income",
+  "refund",
+  "reimbursement",
+]);
+
+/** Money-in comes from the transaction kind, never from the printed sign. */
+export function isMoneyIn(transaction: Transaction): boolean {
+  return MONEY_IN_KINDS.has(transaction.kind);
+}
+
 export function needsCategorization(transaction: Transaction): boolean {
   return transaction.reviews.some(
     (review) => review.condition_code === "categorization_needed",

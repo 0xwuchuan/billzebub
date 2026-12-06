@@ -8,7 +8,6 @@ import { useFixtureMode } from "./dev/fixtureMode";
 import { useRecurrings } from "./hooks/useRecurrings";
 import { useRoute } from "./hooks/useRoute";
 import { useSetup } from "./hooks/useSetup";
-import { useTheme } from "./hooks/useTheme";
 import { useMerchantReview } from "./hooks/useMerchantReview";
 import { useWorkspace } from "./hooks/useWorkspace";
 import { isoDate, monthYearLabel } from "./lib/labels";
@@ -53,7 +52,6 @@ export function App() {
     fixtureOn || setup.onboarded || (workspaceReady && configured);
   const { route, go } = useRoute(onboarded);
   const recurrings = useRecurrings();
-  const { theme, toggleTheme } = useTheme();
   const [categoryDraft, setCategoryDraft] = useState<Record<string, string>>(
     {},
   );
@@ -262,7 +260,6 @@ export function App() {
         proposedCount={recurrings.proposed.length}
         accounts={workspace.workspace.accounts}
         selectedAccountId={listAccount}
-        theme={theme}
         error={workspace.error}
         onNavigate={navigate}
         onSelectAccount={(accountId) => {
@@ -276,7 +273,6 @@ export function App() {
             accountId,
           );
         }}
-        onToggleTheme={toggleTheme}
       >
         {import.meta.env.DEV ? <DemoDataChrome /> : null}
         {route.page === "overview" ? (
@@ -552,8 +548,6 @@ export function App() {
             onRevokeToken={workspace.removeToken}
             onDismissIssuedToken={workspace.dismissIssuedToken}
             onOpenAccountImports={openAccountImports}
-            theme={theme}
-            onToggleTheme={toggleTheme}
             merchantRules={merchant.rules}
             onRemoveMerchantRule={(normalizedKey) => {
               void merchant.removeRule(normalizedKey);

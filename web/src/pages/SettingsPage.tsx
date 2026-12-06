@@ -14,7 +14,6 @@ import type {
 } from "../api";
 import type { CategoryPatch } from "../components/settings/CategoriesPanel";
 import { StatementCoveragePanel } from "../components/StatementCoveragePanel";
-import { ThemeToggle } from "../components/ThemeToggle";
 import { MerchantRulesList } from "../components/MerchantRulesList";
 import { AccountsPanel } from "../components/settings/AccountsPanel";
 import { CategoriesPanel } from "../components/settings/CategoriesPanel";
@@ -22,7 +21,6 @@ import { SourcesPanel } from "../components/settings/SourcesPanel";
 import { TokensPanel } from "../components/settings/TokensPanel";
 import { Button } from "../components/ui/Button";
 import { useEntrance } from "../hooks/useEntrance";
-import type { Theme } from "../lib/theme";
 
 type SettingsModal = "account" | "alias" | "category" | "token";
 
@@ -46,8 +44,6 @@ export function SettingsPage({
   onRevokeToken,
   onDismissIssuedToken,
   onOpenAccountImports,
-  theme,
-  onToggleTheme,
   merchantRules = [],
   onRemoveMerchantRule,
 }: {
@@ -71,8 +67,6 @@ export function SettingsPage({
   onRevokeToken: (tokenId: string) => Promise<void>;
   onDismissIssuedToken: () => void;
   onOpenAccountImports: (accountId: string) => void;
-  theme: Theme;
-  onToggleTheme: () => void;
   merchantRules?: MerchantRule[];
   onRemoveMerchantRule?: (normalizedKey: string) => void;
 }) {
@@ -113,23 +107,6 @@ export function SettingsPage({
             </dd>
           </div>
         </dl>
-      </section>
-
-      <section className="card settings-section settings-appearance">
-        <div className="theme-row">
-          <div>
-            <h2>Appearance</h2>
-            <p className="muted">
-              {theme === "dark" ? "Dark" : "Light"} theme. Saved on this
-              machine.
-              <span className="settings-theme-phone">
-                {" "}
-                Switch it from the top bar.
-              </span>
-            </p>
-          </div>
-          <ThemeToggle theme={theme} onToggle={onToggleTheme} />
-        </div>
       </section>
 
       <div className="settings-grid">

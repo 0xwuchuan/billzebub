@@ -55,7 +55,7 @@ describe("phone layout contracts", () => {
     expect(keyframes).not.toMatch(/transform/);
   });
 
-  it("gives phone icon buttons, including the theme toggle, a 44px target", () => {
+  it("gives phone icon buttons, a 44px target", () => {
     const phone = blockAfter(shell, "@media (max-width: 52rem)");
     expect(phone).toMatch(/\.icon-btn\s*\{[^}]*min-width:\s*2\.75rem/);
     expect(phone).toMatch(/\.icon-btn\s*\{[^}]*min-height:\s*2\.75rem/);
@@ -91,13 +91,6 @@ describe("phone layout contracts", () => {
     expect(groups).not.toMatch(/position:\s*absolute/);
     expect(groups).not.toMatch(/position:\s*sticky/);
     expect(groups).not.toMatch(/margin-top:\s*-/);
-  });
-
-  it("keeps the phone theme toggle in the top bar", () => {
-    const phone = blockAfter(shell, "@media (max-width: 52rem)");
-    expect(phone).toMatch(
-      /\.nav-drawer \.rail-foot \.theme-toggle\s*\{[^}]*display:\s*none/,
-    );
   });
 
   it("gives transaction checkboxes a 44px phone hit target", () => {
@@ -149,7 +142,7 @@ describe("phone layout contracts", () => {
     );
     expect(dock).toMatch(/safe-area-inset-bottom/);
     expect(dock).toMatch(/border-top:\s*1px solid var\(--bz-border\)/);
-    expect(dock).toMatch(/background:\s*var\(--bz-bg-card\)/);
+    expect(dock).toMatch(/background:\s*var\(--bz-bg-raised\)/);
     expect(desk).not.toMatch(/\.review-action-dock/);
   });
 
@@ -174,8 +167,7 @@ describe("phone layout contracts", () => {
     expect(html).toMatch(/interactive-widget=resizes-content/);
     expect(html).not.toMatch(/maximum-scale|user-scalable/);
     expect(html).toMatch(/theme-color/);
-    expect(html).toMatch(/#e6e4d9/);
-    expect(html).toMatch(/#100f0f/);
+    expect(html).toMatch(/#0a0a0a/);
     expect(html).not.toMatch(/#f2f0e5|#1c1b1a/);
   });
 
@@ -209,10 +201,10 @@ describe("phone layout contracts", () => {
       expect(scale).not.toContain(selector);
     }
     expect(base).toMatch(
-      /\.recurring-strip:active,\s*\n\.bento-attention-hit:active\s*\{[^}]*background:\s*var\(--bz-surface-hover\)/,
+      /\.recurring-strip:active,\s*\n\.bento-attention-hit:active\s*\{[^}]*background:\s*var\(--bz-bg-hover\)/,
     );
     expect(base).toMatch(
-      /\.tx-row-main:active,[\s\S]*?background:\s*color-mix\(in srgb, var\(--bz-text\) 6%, var\(--bz-bg-card\)\)/,
+      /\.tx-row-main:active,[\s\S]*?background:\s*var\(--bz-bg-hover\)/,
     );
     const reduced = base.slice(
       base.indexOf("@media (prefers-reduced-motion: reduce)"),

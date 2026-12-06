@@ -35,10 +35,9 @@ describe("imports and settings chrome", () => {
       /\.coverage-chip\.is-missing\s*\{[^}]*color:\s*var\(--bz-provisional\)/,
     );
     expect(months).toMatch(
-      /\.coverage-chip\.is-present\s*\{[^}]*color:\s*var\(--bz-muted\)/,
+      /\.coverage-chip\.is-present\s*\{[^}]*color:\s*var\(--bz-text-3\)/,
     );
-    expect(months).not.toMatch(/--bz-confirmed/);
-    expect(months).not.toMatch(/--bz-blocking/);
+    expect(months).not.toMatch(/--bz-danger/);
     expect(months).not.toMatch(
       /background:\s*color-mix\(\s*in srgb,\s*var\(--coverage-tone\)/,
     );
@@ -49,9 +48,8 @@ describe("imports and settings chrome", () => {
       screens.indexOf(".coverage-head h2"),
     );
     expect(counts).toMatch(/--bz-provisional/);
-    expect(counts).toMatch(/--bz-muted/);
-    expect(counts).not.toMatch(/--bz-confirmed/);
-    expect(counts).not.toMatch(/--bz-blocking/);
+    expect(counts).toMatch(/--bz-text-3/);
+    expect(counts).not.toMatch(/--bz-danger/);
   });
 
   it("selects a coverage row with a quiet fill", () => {
@@ -59,8 +57,7 @@ describe("imports and settings chrome", () => {
       screens.indexOf(".coverage-row.is-selected"),
       screens.indexOf(".coverage-account {"),
     );
-    expect(selected).toMatch(/12%/);
-    expect(selected).toMatch(/--bz-bg-card/);
+    expect(selected).toMatch(/--bz-bg-active/);
     expect(selected).not.toMatch(/inset/);
     expect(selected).not.toMatch(/--bz-accent/);
   });
@@ -80,28 +77,24 @@ describe("imports and settings chrome", () => {
     expect(settings).not.toMatch(/CategoryChip/);
   });
 
-  it("uses teal dialog actions and hides the phone appearance toggle", () => {
+  it("uses cyan dialog actions and omits Appearance", () => {
     const dialog = screens.slice(
       screens.indexOf(".settings-dialog {"),
       screens.indexOf(".imports-stage {"),
     );
-    expect(dialog).toMatch(/--bz-bg-card/);
-    expect(dialog).toMatch(/--bz-action/);
+    expect(dialog).toMatch(/--bz-bg-overlay/);
+    expect(dialog).toMatch(/--bz-accent/);
     expect(dialog).toMatch(/--bz-on-accent/);
     expect(dialog).toMatch(/--bz-shadow/);
     expect(dialog).not.toMatch(/#[0-9a-fA-F]{3,8}/);
 
-    const phone = screens.slice(screens.indexOf("@media (max-width: 52rem)"));
-    expect(phone).toMatch(
-      /\.settings-appearance \.theme-toggle\s*\{[^}]*display:\s*none/,
-    );
+    expect(settings).not.toContain("Appearance");
   });
 
   it("focuses import and coverage controls with the existing outline", () => {
-    expect(base).toMatch(/\.queue-item:focus-visible/);
-    expect(base).toMatch(/\.coverage-account:focus-visible/);
-    expect(base).toMatch(/\.coverage-toggle:focus-visible/);
-    expect(base).toMatch(/outline:\s*2px solid var\(--bz-accent\)/);
+    expect(base).toMatch(
+      /:focus-visible\s*\{\s*outline:\s*2px solid var\(--bz-focus\)/,
+    );
   });
 
   it("keeps coverage collapsed by default and gives Extractions the stage", () => {

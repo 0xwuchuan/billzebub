@@ -6,6 +6,7 @@ import {
   activityAmount,
   confirmationState,
   isExpense,
+  isMoneyIn,
   needsCategorization,
 } from "../lib/workspace";
 import { counterpartyText } from "../lib/identity";
@@ -96,7 +97,9 @@ export function TxRow({
               aria-label="Provisional"
             />
           ) : null}
-          <strong className={`amount tx-amount${transfer ? " muted" : ""}`}>
+          <strong
+            className={`amount tx-amount${transfer ? " muted" : ""}${isMoneyIn(transaction) ? " is-income" : ""}`}
+          >
             <MoneyText text={amount} />
           </strong>
         </span>

@@ -24,16 +24,16 @@ describe("transactions chrome", () => {
       screens.indexOf(".tx-toolbar .chip {"),
       screens.indexOf(".add-filter {"),
     );
-    expect(chips).toMatch(/--bz-bg-elevated/);
-    expect(chips).not.toMatch(/--bz-accent/);
+    expect(chips).toMatch(/--bz-accent-subtle/);
+    expect(chips).toMatch(/--bz-accent-border/);
     expect(chips).not.toMatch(/#[0-9a-fA-F]{3,8}/);
 
     const bulk = screens.slice(
       screens.indexOf(".bulk-bar {"),
-      screens.indexOf(".theme-row {"),
+      screens.indexOf(".spend-hero {"),
     );
-    expect(bulk).toMatch(/--bz-bg-card/);
-    expect(bulk).toMatch(/--bz-action/);
+    expect(bulk).toMatch(/--bz-bg-raised/);
+    expect(bulk).toMatch(/--bz-accent/);
     expect(bulk).toMatch(/--bz-shadow/);
     expect(bulk).not.toMatch(/#[0-9a-fA-F]{3,8}/);
 
@@ -44,7 +44,7 @@ describe("transactions chrome", () => {
     expect(selected).toMatch(/box-shadow:\s*none/);
     expect(selected).not.toMatch(/inset/);
 
-    expect(shell).toMatch(/--bz-status-provisional/);
+    expect(shell).toMatch(/--bz-provisional-solid/);
     expect(shell).not.toMatch(/#[0-9a-fA-F]{3,8}/);
   });
 

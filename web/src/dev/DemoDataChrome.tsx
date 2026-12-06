@@ -51,13 +51,13 @@ const DEV_FIXTURE_CSS = `
   padding: 0.45rem 0.65rem;
   border: 1px dashed #878580;
   border-radius: 8px;
-  background: #fff6df;
-  color: #3a3428;
+  background: var(--bz-bg-overlay);
+  color: var(--bz-text);
   font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
   font-size: 13px;
   line-height: 1.35;
 }
-[data-theme="dark"] .dev-fixture-banner {
+.dev-fixture-banner {
   background: #2c281c;
   color: #f0e2c0;
 }
@@ -70,8 +70,8 @@ const DEV_FIXTURE_CSS = `
   max-width: calc(100vw - 12px);
   padding: 3px;
   border-radius: 999px;
-  background: #d9d6d0;
-  box-shadow: 0 6px 20px rgb(16 15 15 / 22%);
+  background: var(--bz-bg-overlay);
+  box-shadow: var(--bz-shadow);
   font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
   font-size: 12px;
   line-height: 1.2;
@@ -81,13 +81,13 @@ const DEV_FIXTURE_CSS = `
   border: 0;
   border-radius: 999px;
   background: transparent;
-  color: #3f3d3a;
+  color: var(--bz-text-2);
   padding: 0.28rem 0.55rem;
   white-space: nowrap;
 }
 .dev-fixture-switch button[aria-pressed="true"] {
-  background: #fff;
-  color: #1c1b1a;
+  background: var(--bz-bg-active);
+  color: var(--bz-text);
 }
 .stage:has(.dev-fixture-switch) {
   scroll-padding-bottom: 3.25rem;

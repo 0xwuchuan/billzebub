@@ -4,13 +4,13 @@ export const CONFIRMATION_SERIES: DitherSeries[] = [
   {
     key: "confirmed",
     label: "Confirmed",
-    color: "var(--bz-status-confirmed)",
+    color: "var(--bz-chart-1)",
     variant: "soft",
   },
   {
     key: "provisional",
     label: "Provisional",
-    color: "var(--bz-status-provisional)",
+    color: "var(--bz-chart-provisional)",
     variant: "soft",
   },
 ];
