@@ -1,11 +1,15 @@
 import type { Locator } from "@playwright/test";
 
+export type Paint = { fill: string; label: string; ratio: number };
+
 /**
- * Contrast of what a control actually paints: the commonest pixel colour is the
- * fill and the most distant well-populated colour is the label. Resolved CSS
- * colours miss opacity, filters and blending, so this reads the screenshot.
+ * What a control actually paints: pixels are grouped into 3-bit buckets, and a
+ * bucket is represented by its most common exact colour (so an antialiased
+ * rounded-corner pixel never stands in for the fill). The commonest bucket is
+ * the fill and the most distant well-populated bucket is the label. Resolved
+ * CSS colours miss opacity, filters and blending, so this reads the screenshot.
  */
-export async function paintedContrast(control: Locator): Promise<number> {
+export async function paintedPaint(control: Locator): Promise<Paint> {
   const png = await control.screenshot();
   return control.page().evaluate(async (b64) => {
     const image = new Image();
@@ -26,20 +30,43 @@ export async function paintedContrast(control: Locator): Promise<number> {
     };
     const luminance = (r: number, g: number, b: number) =>
       0.2126 * toLinear(r) + 0.7152 * toLinear(g) + 0.0722 * toLinear(b);
-    const buckets = new Map<string, { n: number; l: number }>();
+    const buckets = new Map<
+      string,
+      {
+        n: number;
+        colours: Map<string, { n: number; r: number; g: number; b: number }>;
+      }
+    >();
     for (let i = 0; i < data.length; i += 4) {
       const r = data[i] ?? 0;
       const g = data[i + 1] ?? 0;
       const b = data[i + 2] ?? 0;
       const key = `${r >> 3},${g >> 3},${b >> 3}`;
-      const bucket = buckets.get(key);
-      if (bucket === undefined) {
-        buckets.set(key, { n: 1, l: luminance(r, g, b) });
+      const bucket = buckets.get(key) ?? { n: 0, colours: new Map() };
+      bucket.n += 1;
+      const exact = `${r},${g},${b}`;
+      const colour = bucket.colours.get(exact);
+      if (colour === undefined) {
+        bucket.colours.set(exact, { n: 1, r, g, b });
       } else {
-        bucket.n += 1;
+        colour.n += 1;
       }
+      buckets.set(key, bucket);
     }
-    const ranked = [...buckets.values()].sort((a, b) => b.n - a.n);
+    const modes = [...buckets.values()].map((bucket) => {
+      const mode = [...bucket.colours.values()].sort((a, b) => b.n - a.n)[0];
+      if (mode === undefined) {
+        throw new Error("empty bucket");
+      }
+      return {
+        n: bucket.n,
+        r: mode.r,
+        g: mode.g,
+        b: mode.b,
+        l: luminance(mode.r, mode.g, mode.b),
+      };
+    });
+    const ranked = modes.sort((a, b) => b.n - a.n);
     const fill = ranked[0];
     if (fill === undefined) {
       throw new Error("empty screenshot");
@@ -50,8 +77,17 @@ export async function paintedContrast(control: Locator): Promise<number> {
     if (label === undefined) {
       throw new Error("no label pixels");
     }
-    return (
-      (Math.max(fill.l, label.l) + 0.05) / (Math.min(fill.l, label.l) + 0.05)
-    );
+    const hex = (c: { r: number; g: number; b: number }) =>
+      `#${[c.r, c.g, c.b].map((n) => n.toString(16).padStart(2, "0")).join("")}`;
+    return {
+      fill: hex(fill),
+      label: hex(label),
+      ratio:
+        (Math.max(fill.l, label.l) + 0.05) / (Math.min(fill.l, label.l) + 0.05),
+    };
   }, png.toString("base64"));
+}
+
+export async function paintedContrast(control: Locator): Promise<number> {
+  return (await paintedPaint(control)).ratio;
 }
