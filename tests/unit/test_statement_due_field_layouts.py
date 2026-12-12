@@ -8,7 +8,9 @@ same column structure.
 """
 
 import logging
-from collections.abc import Sequence
+import re
+from collections.abc import Callable, Sequence
+from dataclasses import replace
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
@@ -24,6 +26,12 @@ from billzebub.statement_adapters.payment_metadata import (
     optional_due_date,
 )
 from billzebub.statement_adapters.uob import uob_credit_card_adapter
+from billzebub.statement_extraction import (
+    SiblingSource,
+    StatementCandidate,
+    StatementExtraction,
+    link_to_sibling,
+)
 from billzebub.statement_probe import main as probe_main
 
 Cell = tuple[float, float, str]
@@ -395,10 +403,9 @@ def test_citi_7045_page_header_due_date_is_read_and_minimum_stays_null(
     assert candidate.payment_due_date == date(2026, 11, 30)
     assert candidate.minimum_due is None
     assert candidate.closing_balance_text == "1000.00"
-    messages = _warnings(caplog)
-    assert any("derived from payment_due_date" in message for message in messages)
-    assert any("equals the statement date" in message for message in messages)
-    assert all("2026" not in message for message in messages)
+    assert candidate.statement_date_derived
+    assert candidate.statement_date == date(2026, 11, 30)
+    assert _warnings(caplog) == []
 
 
 def test_citi_printed_statement_period_end_beats_the_due_date(
@@ -413,6 +420,201 @@ def test_citi_printed_statement_period_end_beats_the_due_date(
     assert candidate.statement_date == candidate.period_end == date(2026, 11, 5)
     assert candidate.payment_due_date == date(2026, 11, 30)
     assert not any("derived" in message for message in _warnings(caplog))
+
+
+# --- Citi 7045 takes its statement date and minimum from the 6421 sibling --------------------
+
+
+def _citi_7045_candidate(tmp_path: Path) -> StatementCandidate:
+    pdf = tmp_path / "citi-7045.pdf"
+    _write_cells(pdf, _citi_7045_pages())
+    return citi_credit_card_adapter().extract(pdf, (), expected_account_identifier="7045")
+
+
+def test_citi_7045_without_a_sibling_is_marked_as_derived(tmp_path: Path) -> None:
+    candidate = _citi_7045_candidate(tmp_path)
+    assert candidate.statement_date_derived
+    assert candidate.statement_date == candidate.period_end == date(2026, 11, 30)
+
+
+def test_citi_7045_takes_the_real_statement_date_period_and_minimum_from_6421(
+    tmp_path: Path,
+) -> None:
+    candidate = _citi_7045_candidate(tmp_path)
+    sibling = tmp_path / "citi-6421.pdf"
+    _write_cells(sibling, _citi_6421_pages())
+    linked = citi_credit_card_adapter().link_sibling(candidate, sibling, ())
+    assert linked is not None
+    assert not linked.statement_date_derived
+    assert linked.statement_date == linked.period_end == date(2026, 11, 5)
+    assert linked.period_start == date(2026, 10, 6)
+    assert linked.payment_due_date == date(2026, 11, 30)
+    assert linked.minimum_due == Decimal("50.00")
+    assert re.fullmatch(r"citi:2026-11-05:[0-9a-f]{16}", linked.statement_identity)
+    assert (
+        linked.statement_identity.rpartition(":")[2]
+        == candidate.statement_identity.rpartition(":")[2]
+    )
+    assert linked.rows == candidate.rows
+    assert linked.closing_balance_text == candidate.closing_balance_text
+
+
+def test_citi_7045_sibling_link_is_ignored_when_the_sibling_is_another_cycle(
+    tmp_path: Path,
+) -> None:
+    candidate = _citi_7045_candidate(tmp_path)
+    pages = _citi_6421_pages()
+    pages[0] = [
+        (x, y, text.replace("November 30, 2026", "December 30, 2026")) for x, y, text in pages[0]
+    ]
+    sibling = tmp_path / "citi-6421-december.pdf"
+    _write_cells(sibling, pages)
+    assert citi_credit_card_adapter().link_sibling(candidate, sibling, ()) is None
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        pytest.param(
+            lambda text: text if "7045" not in text else "ZZZZ", id="no-slip-row-for-card"
+        ),
+        pytest.param(
+            lambda text: "SYNTHETIC" if text.startswith("Statement Date") else text,
+            id="no-printed-statement-date",
+        ),
+    ],
+)
+def test_citi_7045_sibling_without_proof_of_the_cycle_is_not_used(
+    tmp_path: Path, mutate: Callable[[str], str]
+) -> None:
+    candidate = _citi_7045_candidate(tmp_path)
+    pages = _citi_6421_pages()
+    pages[0] = [(x, y, mutate(text)) for x, y, text in pages[0]]
+    sibling = tmp_path / "citi-6421-unproven.pdf"
+    _write_cells(sibling, pages)
+    assert citi_credit_card_adapter().link_sibling(candidate, sibling, ()) is None
+
+
+def test_citi_7045_sibling_statement_that_ends_before_a_posted_row_is_not_used(
+    tmp_path: Path,
+) -> None:
+    candidate = _citi_7045_candidate(tmp_path)
+    pages = _citi_6421_pages()
+    pages[0] = [
+        (
+            x,
+            y,
+            text.replace("November 5, 2026", "October 8, 2026").replace(
+                "November 30", "November 9"
+            ),
+        )
+        for x, y, text in pages[0]
+    ]
+    sibling = tmp_path / "citi-6421-early.pdf"
+    _write_cells(sibling, pages)
+    assert citi_credit_card_adapter().link_sibling(candidate, sibling, ()) is None
+
+
+def test_link_to_sibling_leaves_a_printed_statement_date_alone(tmp_path: Path) -> None:
+    pdf = tmp_path / "citi-6421.pdf"
+    _write_cells(pdf, _citi_6421_pages())
+    adapter = citi_credit_card_adapter()
+    candidate = adapter.extract(pdf, (), expected_account_identifier="6421")
+    assert not candidate.statement_date_derived
+    link = link_to_sibling(adapter, candidate, [SiblingSource(pdf, (), "6421")])
+    assert link.candidate is candidate
+    assert link.source is None
+
+
+def test_link_to_sibling_refuses_siblings_that_disagree(tmp_path: Path) -> None:
+    candidate = _citi_7045_candidate(tmp_path)
+    first = tmp_path / "citi-6421.pdf"
+    _write_cells(first, _citi_6421_pages())
+    pages = _citi_6421_pages()
+    pages[0] = [
+        (x, y, text.replace("November 5, 2026", "November 6, 2026")) for x, y, text in pages[0]
+    ]
+    second = tmp_path / "citi-other.pdf"
+    _write_cells(second, pages)
+    link = link_to_sibling(
+        citi_credit_card_adapter(),
+        candidate,
+        [SiblingSource(first, (), "6421"), SiblingSource(second, (), "9999")],
+    )
+    assert link.ambiguous
+    assert link.source is None
+    assert link.candidate is candidate
+
+
+def test_a_linked_candidate_hashes_like_a_printed_one_and_the_derived_flag_is_not_hashed(
+    tmp_path: Path,
+) -> None:
+    candidate = _citi_7045_candidate(tmp_path)
+    printed = replace(candidate, statement_date_derived=False)
+    assert StatementExtraction._candidate_hash(candidate) == StatementExtraction._candidate_hash(
+        printed
+    )
+
+
+def test_probe_with_a_sibling_reports_the_linked_fields_and_their_source(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], caplog: pytest.LogCaptureFixture
+) -> None:
+    pdf = tmp_path / "citi-7045.pdf"
+    _write_cells(pdf, _citi_7045_pages())
+    sibling = tmp_path / "citi-6421.pdf"
+    _write_cells(sibling, _citi_6421_pages())
+    with caplog.at_level(logging.WARNING):
+        assert probe_main(["--account", "7045", "--sibling", str(sibling), str(pdf)]) == 0
+    out = capsys.readouterr().out
+    assert _warnings(caplog) == []
+    assert "statement_date=2026-11-05" in out
+    assert "period_start=2026-10-06" in out
+    assert "minimum_due=50.00" in out
+    assert "statement_date_source=sibling(citi-6421.pdf)" in out
+    assert "missing=minimum_due" not in out
+    for private in ("1111222233", "SYNTHETIC", "BOOKSHOP"):
+        assert private not in out
+
+
+def test_probe_without_a_sibling_keeps_the_derived_date_and_warns_once(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], caplog: pytest.LogCaptureFixture
+) -> None:
+    pdf = tmp_path / "citi-7045.pdf"
+    _write_cells(pdf, _citi_7045_pages())
+    with caplog.at_level(logging.WARNING):
+        assert probe_main(["--account", "7045", str(pdf)]) == 0
+    out = capsys.readouterr().out
+    assert "statement_date=2026-11-30" in out
+    assert "statement_date_source=derived" in out
+    assert _warnings(caplog) == [
+        "statement_date derived from payment_due_date; no sibling statement linked"
+    ]
+
+
+def test_probe_prints_each_distinct_citi_warning_once_per_file(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    pdf = tmp_path / "citi-6421-other-card-row.pdf"
+    _write_cells(pdf, _citi_6421_pages(slip_rows=("7045",)))
+    with caplog.at_level(logging.WARNING):
+        assert probe_main(["--account", "6421", str(pdf)]) == 0
+    warnings = _warnings(caplog)
+    assert any("minimum_due" in message for message in warnings)
+    assert len(warnings) == len(set(warnings))
+
+
+def test_repeated_adapter_warnings_are_logged_once_per_extraction(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    pdf = tmp_path / "citi-6421-other-card-row.pdf"
+    _write_cells(pdf, _citi_6421_pages(slip_rows=("7045",)))
+    adapter = citi_credit_card_adapter()
+    with caplog.at_level(logging.WARNING, logger="billzebub.statement_adapters.citi"):
+        adapter.extract(pdf, (), expected_account_identifier="6421")
+        once = _warnings(caplog)
+        adapter.extract(pdf, (), expected_account_identifier="6421")
+    assert len(once) == len(set(once))
+    assert len(_warnings(caplog)) == 2 * len(once)
 
 
 # --- label matching units ------------------------------------------------------------------

@@ -62,7 +62,7 @@ def test_citi_adapter_satisfies_credit_card_statement_contract(tmp_path: Path) -
 
 
 def test_citi_adapter_version_includes_monopoly_and_billzebub_versions() -> None:
-    assert citi_credit_card_adapter().version == "monopoly-0.21.6+citi-credit-7"
+    assert citi_credit_card_adapter().version == "monopoly-0.21.6+citi-credit-8"
 
 
 def _write_lines(path: Path, lines: list[str]) -> None:
@@ -85,19 +85,6 @@ def _premiermiles_lines(due_lines: list[str] | None = None) -> list[str]:
         "25 Jul FICTIONAL MERCHANT REFUND (2.00)",
         "1111222233334444 103.00 10.00",
     ]
-
-
-def _assert_due_date_cycle_warning(caplog: pytest.LogCaptureFixture) -> None:
-    messages = [
-        record.getMessage()
-        for record in caplog.records
-        if record.name == "billzebub.statement_adapters.citi" and record.levelno >= logging.WARNING
-    ]
-    assert any("payment_due_date" in message for message in messages)
-    for message in messages:
-        assert "2026" not in message
-        assert "July" not in message
-        assert "August" not in message
 
 
 @pytest.mark.parametrize(
@@ -130,7 +117,8 @@ def test_citi_premiermiles_uses_payment_due_date_when_statement_date_is_absent(
     ]
     assert [row.posted_amount_text for row in candidate.rows] == ["-10.00", "5.00", "2.00"]
     assert re.fullmatch(r"citi:2026-07-30:[0-9a-f]{16}", candidate.statement_identity)
-    _assert_due_date_cycle_warning(caplog)
+    assert candidate.statement_date_derived
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
 
 
 def test_citi_rewards_statement_date_wins_over_payment_due_date_and_filename(
@@ -952,7 +940,8 @@ def test_citi_due_date_alone_supplies_cycle_and_logs_field_warning(
     assert candidate.statement_date == candidate.period_end == date(2026, 8, 15)
     assert candidate.payment_due_date == date(2026, 8, 15)
     assert candidate.statement_identity.startswith("citi:2026-08-15:")
-    _assert_due_date_cycle_warning(caplog)
+    assert candidate.statement_date_derived
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
 
 
 @pytest.mark.parametrize("minimum", [None, "Total Minimum Payment", "MINIMUM PAYMENT"])

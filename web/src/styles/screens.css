@@ -941,6 +941,13 @@
   }
 }
 
+.settings-dialog .btn-primary:disabled {
+  border-color: var(--bz-accent-disabled-bg);
+  background: var(--bz-accent-disabled-bg);
+  color: var(--bz-accent-disabled-fg);
+  opacity: 1;
+}
+
 .settings-taxonomy {
   display: flex;
   flex-wrap: wrap;
@@ -2632,6 +2639,14 @@ button.coverage-chip {
   color: var(--bz-on-accent);
 }
 
+/* The rule above outranks .btn-primary:disabled, so the disabled tokens are restated here. */
+.bulk-bar .btn-primary:disabled {
+  border-color: var(--bz-accent-disabled-bg);
+  background: var(--bz-accent-disabled-bg);
+  color: var(--bz-accent-disabled-fg);
+  opacity: 1;
+}
+
 .tx-page.has-bulk .tx-detail .btn-primary,
 .tx-page.has-bulk .drawer .btn-primary {
   border-color: transparent;
@@ -2646,6 +2661,25 @@ button.coverage-chip {
     border-color: var(--bz-border-strong);
     background: var(--bz-bg-hover);
     color: var(--bz-text);
+  }
+}
+
+/* The demotion above outranks .btn-primary:disabled; disabled keeps the ghost shape but
+   takes the disabled token pair so it stays distinct from the enabled ghost and readable. */
+.tx-page.has-bulk .tx-detail .btn-primary:disabled,
+.tx-page.has-bulk .drawer .btn-primary:disabled {
+  border-color: transparent;
+  background: var(--bz-accent-disabled-bg);
+  color: var(--bz-accent-disabled-fg);
+  opacity: 1;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .tx-page.has-bulk .tx-detail .btn-primary:disabled:hover,
+  .tx-page.has-bulk .drawer .btn-primary:disabled:hover {
+    border-color: transparent;
+    background: var(--bz-accent-disabled-bg);
+    color: var(--bz-accent-disabled-fg);
   }
 }
 

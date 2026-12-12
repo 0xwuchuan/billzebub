@@ -359,7 +359,7 @@ def test_citi_credit_4_reextracts_and_citi_credit_5_stays_version_unchanged(
 ) -> None:
     live = citi_credit_card_adapter()
     previous_version = "monopoly-0.21.6+citi-credit-4"
-    assert live.version == "monopoly-0.21.6+citi-credit-7"
+    assert live.version == "monopoly-0.21.6+citi-credit-8"
     assert live.key == "citi-credit-card"
 
     previous_account, previous_artifact, previous_store = _source(

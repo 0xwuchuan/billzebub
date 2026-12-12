@@ -18,6 +18,7 @@ from typing import Any
 
 from monopoly.banks.uob.uob import Uob  # type: ignore[import-untyped]
 
+from billzebub.statement_adapters.log_once import drop_repeats
 from billzebub.statement_adapters.monopoly import (
     MonopolyAdapterDefinition,
     MonopolyStatementAdapter,
@@ -29,6 +30,7 @@ from billzebub.statement_adapters.uob_ref_no import strip_uob_statement_ref_no
 from billzebub.statement_extraction import StatementAdapterError
 
 logger = logging.getLogger(__name__)
+drop_repeats(logger)
 
 _AMOUNT = r"(?P<amount>\(?\s*\d+(?:,\d{3})*\.\d+\s*\)?)(?:\s*(?P<polarity>CR|DR|DB|\+|-))?"
 _CARD_PATTERN = re.compile(r"(?<!\d)(?P<card>(?:\d{4}-){3}\d{4})(?!\d)")

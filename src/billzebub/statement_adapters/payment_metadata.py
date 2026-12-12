@@ -27,7 +27,10 @@ from datetime import date, timedelta
 from decimal import Decimal
 from typing import Literal
 
+from billzebub.statement_adapters.log_once import drop_repeats
+
 logger = logging.getLogger(__name__)
+drop_repeats(logger)
 
 ValueKind = Literal["date", "amount"]
 

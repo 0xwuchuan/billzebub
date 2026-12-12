@@ -103,6 +103,40 @@ describe("dark-only token contract", () => {
     expect(failures).toEqual([]);
   });
 
+  it("keeps every primary button state at least 4.5:1", () => {
+    const onAccent = value("on-accent") ?? "";
+    const states: [string, string, string][] = [
+      ["rest", onAccent, value("accent") ?? ""],
+      ["hover", onAccent, value("accent-hover") ?? ""],
+      ["pressed", onAccent, value("accent-pressed") ?? ""],
+      [
+        "disabled",
+        value("accent-disabled-fg") ?? "",
+        value("accent-disabled-bg") ?? "",
+      ],
+    ];
+    const failures = states
+      .map(([name, fg, bg]) => [name, contrastRatio(fg, bg)] as const)
+      .filter(([, ratio]) => ratio < 4.5)
+      .map(([name, ratio]) => `${name}: ${ratio.toFixed(2)}`);
+    expect(failures).toEqual([]);
+  });
+
+  it("paints a disabled primary button from its tokens at full opacity", () => {
+    const base = readFileSync("src/styles/base.css", "utf8");
+    const screens = readFileSync("src/styles/screens.css", "utf8");
+    const rule = (css: string, selector: string) =>
+      css.match(new RegExp(`^${selector}\\s*\\{([^}]*)\\}`, "m"))?.[1] ?? "";
+    for (const css of [
+      rule(base, "\\.btn-primary:disabled"),
+      rule(screens, "\\.settings-dialog \\.btn-primary:disabled"),
+    ]) {
+      expect(css).toContain("var(--bz-accent-disabled-bg)");
+      expect(css).toContain("var(--bz-accent-disabled-fg)");
+      expect(css).toMatch(/opacity:\s*1;/);
+    }
+  });
+
   it("keeps the type and geometry contracts", () => {
     expect(value("font")).toContain("Geist Variable");
     expect(value("mono")).toContain("Geist Mono Variable");

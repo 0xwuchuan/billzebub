@@ -611,6 +611,8 @@ textarea {
   background: var(--bz-accent-disabled-bg);
   color: var(--bz-accent-disabled-fg);
   border-color: var(--bz-accent-disabled-bg);
+  /* The disabled token pair carries the dimming; button:disabled's opacity would drop it below 4.5:1. */
+  opacity: 1;
 }
 .amount,
 .tx-amount,
