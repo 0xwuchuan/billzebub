@@ -941,6 +941,13 @@
   }
 }
 
+.settings-dialog .btn-primary:disabled {
+  border-color: var(--bz-accent-disabled-bg);
+  background: var(--bz-accent-disabled-bg);
+  color: var(--bz-accent-disabled-fg);
+  opacity: 1;
+}
+
 .settings-taxonomy {
   display: flex;
   flex-wrap: wrap;

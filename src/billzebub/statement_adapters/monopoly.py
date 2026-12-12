@@ -14,6 +14,7 @@ from typing import Any
 
 from pydantic import SecretStr
 
+from billzebub.statement_adapters.log_once import once_per_call
 from billzebub.statement_extraction import (
     SourceLocator,
     StatementAdapterError,
@@ -36,6 +37,7 @@ class MonopolyStatementMetadata:
     minimum_due: Decimal | None = None
     amount_past_due: Decimal | None = None
     amount_to_pay: Decimal | None = None
+    statement_date_derived: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -63,6 +65,8 @@ class MonopolyAdapterDefinition:
     ignores_line: Callable[[str], bool] = _never_ignore
     account_identifiers: Callable[[Any], tuple[str, ...]] | None = None
     normalize_description: Callable[[str], str] = _unchanged_description
+    link_sibling: Callable[[Any, StatementCandidate], StatementCandidate | None] | None = None
+    """Adopt a sibling statement's fields (given as the parsed sibling) into a derived candidate."""
 
 
 class MonopolyStatementAdapter:
@@ -81,6 +85,7 @@ class MonopolyStatementAdapter:
         self.institution = institution
         self._definition = definition
 
+    @once_per_call
     def discover_account_identifiers(
         self,
         path: Path,
@@ -123,6 +128,45 @@ class MonopolyStatementAdapter:
         except Exception as error:
             raise StatementAdapterError("monopoly_adapter_failed") from error
 
+    @once_per_call
+    def link_sibling(
+        self,
+        candidate: StatementCandidate,
+        sibling_path: Path,
+        sibling_passwords: tuple[SecretStr, ...],
+    ) -> StatementCandidate | None:
+        """``candidate`` with fields a sibling card statement prints, or None when it has none."""
+        link = self._definition.link_sibling
+        if link is None:
+            return None
+        # Monopoly imports remain confined to this adapter module.
+        from monopoly.pdf import (
+            MissingOCRError,
+            MissingPasswordError,
+            PdfDocument,
+            PdfParser,
+            WrongPasswordError,
+        )
+        from monopoly.pipeline import Pipeline
+
+        configured_passwords = list(sibling_passwords) if sibling_passwords else [SecretStr("")]
+        try:
+            document = PdfDocument(sibling_path, passwords=configured_passwords)
+            document.unlock_document()
+            statement = Pipeline(PdfParser(self._definition.bank, document)).handler.statement
+            return link(statement, candidate)
+        except MissingPasswordError as error:
+            raise StatementAdapterError("password_required", {"password_required": True}) from error
+        except WrongPasswordError as error:
+            raise StatementAdapterError("wrong_password", {"password_required": True}) from error
+        except MissingOCRError as error:
+            raise StatementAdapterError("ocr_required", {"ocr_required": True}) from error
+        except StatementAdapterError:
+            raise
+        except Exception as error:
+            raise StatementAdapterError("monopoly_adapter_failed") from error
+
+    @once_per_call
     def extract(
         self,
         path: Path,
@@ -255,6 +299,7 @@ class MonopolyStatementAdapter:
             minimum_due=metadata.minimum_due,
             amount_past_due=metadata.amount_past_due,
             amount_to_pay=metadata.amount_to_pay,
+            statement_date_derived=metadata.statement_date_derived,
             candidate_row_count=candidate_row_count,
             rows=tuple(rows),
         )

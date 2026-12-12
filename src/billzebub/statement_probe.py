@@ -6,7 +6,12 @@ reading only: no database, no inbox, no artifact store, nothing written. It
 prints no transaction rows, descriptions, card numbers beyond the last four
 digits, or file contents.
 
-    python -m billzebub.statement_probe [--password-env NAME] FILE.pdf [FILE.pdf ...]
+    python -m billzebub.statement_probe [--account LAST4] [--sibling FILE.pdf ...] \\
+        [--password-env NAME] FILE.pdf [FILE.pdf ...]
+
+``--sibling`` names another card's statement from the same cycle. A card whose statement
+prints no statement date (Citi 7045) then takes its real statement date, period and
+minimum from it, as the worker does, and the line reports ``statement_date_source``.
 """
 
 from __future__ import annotations
@@ -21,7 +26,16 @@ from pathlib import Path
 from pydantic import SecretStr
 
 from billzebub.statement_adapters import configured_statement_adapters
-from billzebub.statement_extraction import StatementAdapterError, StatementCandidate
+from billzebub.statement_adapters.log_once import drop_repeats, once_per_call
+from billzebub.statement_extraction import (
+    SiblingSource,
+    StatementAdapterError,
+    StatementCandidate,
+    link_to_sibling,
+)
+
+_LOGGER = logging.getLogger(__name__)
+drop_repeats(_LOGGER)
 
 _FIELDS = (
     "statement_date",
@@ -48,6 +62,14 @@ def parser() -> argparse.ArgumentParser:
         help="configured card last4, for statements that print no card number (Citi)",
     )
     argument_parser.add_argument(
+        "--sibling",
+        metavar="FILE.pdf",
+        action="append",
+        default=[],
+        type=Path,
+        help="another card's statement from the same cycle, read to fill a missing statement date",
+    )
+    argument_parser.add_argument(
         "--password-env",
         metavar="NAME",
         help="environment variable holding the PDF password; never printed",
@@ -55,7 +77,7 @@ def parser() -> argparse.ArgumentParser:
     return argument_parser
 
 
-def format_candidate(candidate: StatementCandidate) -> str:
+def format_candidate(candidate: StatementCandidate, source: str = "printed") -> str:
     parts = [f"card=****{candidate.account_identifier}"]
     missing = []
     for field in _FIELDS:
@@ -66,12 +88,19 @@ def format_candidate(candidate: StatementCandidate) -> str:
             parts.append(f"{label}=-")
         else:
             parts.append(f"{label}={value}")
+    parts.append(f"statement_date_source={source}")
     parts.append(f"rows={candidate.candidate_row_count}")
     parts.append(f"missing={','.join(missing) if missing else 'none'}")
     return "  " + " ".join(parts)
 
 
-def probe_file(path: Path, passwords: tuple[SecretStr, ...], account: str | None) -> list[str]:
+@once_per_call
+def probe_file(
+    path: Path,
+    passwords: tuple[SecretStr, ...],
+    account: str | None,
+    siblings: Sequence[SiblingSource] = (),
+) -> list[str]:
     output = [f"file={path.name}"]
     errors: list[str] = []
     for adapter in configured_statement_adapters():
@@ -92,7 +121,20 @@ def probe_file(path: Path, passwords: tuple[SecretStr, ...], account: str | None
                 errors.append(f"{adapter.key}:{error.code}")
                 continue
             accepted = True
-            cards.append(format_candidate(candidate))
+            link = link_to_sibling(adapter, candidate, siblings)
+            candidate = link.candidate
+            if link.source is not None:
+                source = f"sibling({link.source.label})"
+            elif candidate.statement_date_derived:
+                source = "derived"
+                _LOGGER.warning(
+                    "sibling statements disagree; statement_date derived from payment_due_date"
+                    if link.ambiguous
+                    else "statement_date derived from payment_due_date; no sibling statement linked"
+                )
+            else:
+                source = "printed"
+            cards.append(format_candidate(candidate, source))
         if accepted:
             return [*output, f" adapter={adapter.version} cards={len(identifiers)}", *cards]
     return [*output, f" no adapter accepted this file ({'; '.join(errors)})"]
@@ -103,8 +145,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     logging.basicConfig(level=logging.WARNING, stream=sys.stdout, format="  warning: %(message)s")
     secret = os.environ.get(arguments.password_env) if arguments.password_env else None
     passwords = (SecretStr(secret),) if secret else ()
+    siblings = [SiblingSource(path, passwords, path.name) for path in arguments.sibling]
     for path in arguments.files:
-        for line in probe_file(path, passwords, arguments.account):
+        for line in probe_file(path, passwords, arguments.account, siblings):
             print(line)
     return 0
 

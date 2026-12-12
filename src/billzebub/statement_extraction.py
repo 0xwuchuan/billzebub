@@ -4,15 +4,16 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import re
 import stat
 from collections.abc import Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import UTC, date, datetime
 from decimal import Decimal, InvalidOperation
 from enum import StrEnum
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, Protocol, runtime_checkable
 from uuid import UUID
 
 from pydantic import SecretStr
@@ -33,6 +34,8 @@ from billzebub.persistence.models import (
     ReviewEvent,
     SourceArtifact,
 )
+
+logger = logging.getLogger(__name__)
 
 _DECIMAL_PATTERN = re.compile(r"^-?(?:0|[1-9]\d*)\.\d+$")
 _SECRET_NAME_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,119}$")
@@ -112,6 +115,9 @@ class StatementCandidate:
     minimum_due: Decimal | None = None
     amount_past_due: Decimal | None = None
     amount_to_pay: Decimal | None = None
+    # True when the adapter had to derive statement_date from the payment due date because the
+    # statement prints none. Not part of the candidate hash: it only marks a link opportunity.
+    statement_date_derived: bool = False
 
 
 class StatementAdapter(Protocol):
@@ -125,6 +131,65 @@ class StatementAdapter(Protocol):
         passwords: tuple[SecretStr, ...],
         expected_account_identifier: str | None = None,
     ) -> StatementCandidate: ...
+
+
+@runtime_checkable
+class SiblingLinkingAdapter(Protocol):
+    """An adapter that can take a card's missing statement fields from a sibling statement."""
+
+    def link_sibling(
+        self,
+        candidate: StatementCandidate,
+        sibling_path: Path,
+        sibling_passwords: tuple[SecretStr, ...],
+    ) -> StatementCandidate | None:
+        """``candidate`` with the sibling's real statement date, period and minimum, or None."""
+        ...
+
+
+@dataclass(frozen=True, slots=True)
+class SiblingSource:
+    """A statement PDF of the same institution that may print this card's missing fields."""
+
+    path: Path
+    passwords: tuple[SecretStr, ...]
+    label: str
+
+
+@dataclass(frozen=True, slots=True)
+class SiblingLink:
+    candidate: StatementCandidate
+    source: SiblingSource | None
+    ambiguous: bool = False
+
+
+def link_to_sibling(
+    adapter: StatementAdapter,
+    candidate: StatementCandidate,
+    siblings: Sequence[SiblingSource],
+) -> SiblingLink:
+    """Fill a derived statement date from the one sibling statement that agrees on the cycle.
+
+    No sibling, or siblings that disagree on the statement date or minimum, leave the
+    candidate as it was (still marked derived), so today's fallback and warning stay.
+    """
+    if not candidate.statement_date_derived or not isinstance(adapter, SiblingLinkingAdapter):
+        return SiblingLink(candidate, None)
+    linked: list[tuple[SiblingSource, StatementCandidate]] = []
+    for source in siblings:
+        try:
+            result = adapter.link_sibling(candidate, source.path, source.passwords)
+        except StatementAdapterError:
+            continue
+        if result is not None:
+            linked.append((source, result))
+    distinct = {(item.statement_date, item.minimum_due) for _source, item in linked}
+    if len(distinct) > 1:
+        return SiblingLink(candidate, None, ambiguous=True)
+    if not linked:
+        return SiblingLink(candidate, None)
+    source, result = linked[0]
+    return SiblingLink(result, source)
 
 
 class StatementAdapterError(Exception):
@@ -180,6 +245,15 @@ class _ValidatedCandidate:
     original_amounts: tuple[Decimal | None, ...]
     candidate_hash: str
     validation_report: dict[str, Any]
+
+
+@dataclass(frozen=True, slots=True)
+class _Sibling:
+    extraction_id: UUID
+    account_identifier: str
+    password_secret: str | None
+    sha256: str
+    size: int
 
 
 class _ValidationFailure(Exception):  # noqa: N818
@@ -288,7 +362,16 @@ class StatementExtraction:
                 passwords,
                 expected_account_identifier=account.statement_account_identifier,
             )
-            validated = self._validate(account, candidate)
+            link, sibling_report = self._link_sibling(account, adapter, candidate)
+            validated = self._validate(account, link.candidate)
+            if sibling_report is not None:
+                validated = replace(
+                    validated,
+                    validation_report={
+                        **validated.validation_report,
+                        "sibling_link": sibling_report,
+                    },
+                )
         except StatementAdapterError as error:
             return self._persist_failure(
                 account,
@@ -369,6 +452,81 @@ class StatementExtraction:
             supersedes=prior_accepted,
             reprocess_diff=reprocess_diff,
         )
+
+    def _link_sibling(
+        self,
+        account: FinancialAccount,
+        adapter: StatementAdapter,
+        candidate: StatementCandidate,
+    ) -> tuple[SiblingLink, dict[str, Any] | None]:
+        """Take a derived statement date from the same cycle's sibling card statement.
+
+        A sibling is another accepted Extraction of this institution and adapter that
+        shares the payment due date. A failed read of a sibling is a missing link, never
+        a failed Extraction: the derived date and its warning stay.
+        """
+        if not candidate.statement_date_derived or candidate.payment_due_date is None:
+            return SiblingLink(candidate, None), None
+        sources: list[SiblingSource] = []
+        references: dict[str, str] = {}
+        for sibling in self._sibling_extractions(account, adapter, candidate.payment_due_date):
+            try:
+                passwords = self._load_passwords(sibling.password_secret)
+                path = self._artifact_store.verified_path(sibling.sha256, sibling.size)
+            except (OSError, ValueError):
+                continue
+            sources.append(SiblingSource(path, passwords, sibling.account_identifier))
+            references[sibling.account_identifier] = str(sibling.extraction_id)
+        link = link_to_sibling(adapter, candidate, sources)
+        if link.source is None:
+            logger.warning(
+                "sibling statements disagree; statement_date derived from payment_due_date"
+                if link.ambiguous
+                else "statement_date derived from payment_due_date; no sibling statement linked"
+            )
+            return link, None
+        return link, {
+            "account_identifier": link.source.label,
+            "extraction_id": references[link.source.label],
+            "fields": ["statement_date", "period_start", "period_end", "minimum_due"],
+        }
+
+    def _sibling_extractions(
+        self,
+        account: FinancialAccount,
+        adapter: StatementAdapter,
+        payment_due_date: date,
+    ) -> list[_Sibling]:
+        with self._database.transaction() as session:
+            rows = session.execute(
+                select(Extraction, FinancialAccount, SourceArtifact)
+                .join(FinancialAccount, Extraction.financial_account_id == FinancialAccount.id)
+                .join(SourceArtifact, Extraction.artifact_id == SourceArtifact.id)
+                .where(
+                    Extraction.status == ExtractionStatus.ACCEPTED.value,
+                    Extraction.payment_due_date == payment_due_date,
+                    Extraction.adapter_key == adapter.key,
+                    FinancialAccount.id != account.id,
+                    FinancialAccount.institution == account.institution,
+                    FinancialAccount.statement_account_identifier.is_not(None),
+                )
+                .order_by(Extraction.accepted_at.desc(), Extraction.id.desc())
+            ).all()
+            latest: dict[UUID, _Sibling] = {}
+            for extraction, sibling_account, artifact in rows:
+                if (
+                    sibling_account.id in latest
+                    or sibling_account.statement_account_identifier is None
+                ):
+                    continue
+                latest[sibling_account.id] = _Sibling(
+                    extraction_id=extraction.id,
+                    account_identifier=sibling_account.statement_account_identifier,
+                    password_secret=sibling_account.statement_password_secret,
+                    sha256=artifact.sha256,
+                    size=artifact.size,
+                )
+            return list(latest.values())
 
     def _load_inputs(
         self,
@@ -957,8 +1115,10 @@ class StatementExtraction:
 
     @staticmethod
     def _candidate_hash(candidate: StatementCandidate) -> str:
+        hashed = asdict(candidate)
+        hashed.pop("statement_date_derived")
         encoded = json.dumps(
-            asdict(candidate),
+            hashed,
             sort_keys=True,
             separators=(",", ":"),
             default=lambda value: value.isoformat() if isinstance(value, date) else str(value),

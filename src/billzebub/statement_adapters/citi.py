@@ -15,6 +15,7 @@ from typing import Any, ClassVar
 
 from monopoly.banks.citibank.citibank import Citibank  # type: ignore[import-untyped]
 
+from billzebub.statement_adapters.log_once import drop_repeats
 from billzebub.statement_adapters.monopoly import (
     MonopolyAdapterDefinition,
     MonopolyStatementAdapter,
@@ -28,9 +29,10 @@ from billzebub.statement_adapters.payment_metadata import (
     optional_amount,
     row_amount,
 )
-from billzebub.statement_extraction import StatementAdapterError
+from billzebub.statement_extraction import StatementAdapterError, StatementCandidate
 
 logger = logging.getLogger(__name__)
+drop_repeats(logger)
 
 _AMOUNT = r"(?P<amount>\(?\s*\d+(?:,\d{3})*\.\d+\s*\)?)(?:\s*(?P<polarity>CR|DR|DB|\+|-))?"
 _ACCOUNT_BALANCE_PATTERN = re.compile(
@@ -168,13 +170,14 @@ def citi_credit_card_adapter(*, bank: type[Any] = _CitiCreditBank) -> MonopolySt
     """Build the versioned Citi adapter used by the worker registry."""
     return MonopolyStatementAdapter(
         key="citi-credit-card",
-        adapter_version="citi-credit-7",
+        adapter_version="citi-credit-8",
         institution="citi",
         definition=MonopolyAdapterDefinition(
             bank=bank,
             candidate_line_pattern=_CANDIDATE_LINE_PATTERN,
             selection=_selection,
             kind_hint=_kind_hint,
+            link_sibling=_link_sibling,
         ),
     )
 
@@ -200,7 +203,7 @@ def _metadata(
     expected_account_identifier: str | None,
 ) -> MonopolyStatementMetadata:
     lines = [line for page in statement.pages for line in page.lines]
-    statement_date = _statement_date(statement, lines)
+    statement_date, statement_date_derived = _statement_date(statement, lines)
     account_number = _account_number(statement, lines, expected_account_identifier)
     closing_balance = _account_balance(lines, account_number)
     check_balance(closing_balance, optional_amount(lines, r"Current\s+Balance", "closing_balance"))
@@ -212,7 +215,7 @@ def _metadata(
     period_start = _cycle_start(statement_date)
     account_digest = hashlib.sha256(account_number.encode()).hexdigest()[:16]
     payment_due_date = _payment_due_date(lines)
-    if payment_due_date == statement_date:
+    if payment_due_date == statement_date and not statement_date_derived:
         logger.warning("statement payment_due_date equals the statement date; check the cycle end")
     return MonopolyStatementMetadata(
         statement_identity=f"citi:{statement_date.isoformat()}:{account_digest}",
@@ -226,16 +229,22 @@ def _metadata(
         payment_due_date=payment_due_date,
         minimum_due=_minimum_due(lines, account_number[-4:]),
         amount_past_due=optional_amount(lines, r"AMOUNT\s+PAST\s+DUE", "amount_past_due"),
+        statement_date_derived=statement_date_derived,
     )
 
 
-def _statement_date(statement: Any, lines: list[str]) -> date:
+def _statement_date(statement: Any, lines: list[str]) -> tuple[date, bool]:
+    """The statement date, and whether it was derived from the payment due date.
+
+    A derived date is not printed on the statement. The caller reports it and may
+    replace it from a sibling statement; this adapter does not warn about it.
+    """
     try:
         raw_statement_date = statement.statement_date
     except ValueError as error:
         if str(error) != _STATEMENT_DATE_MISSING:
             raise
-        resolved = _fallback_statement_date(statement, lines)
+        resolved, derived = _fallback_statement_date(statement, lines)
         if resolved is None:
             raise _metadata_failure(
                 "statement_date",
@@ -249,13 +258,13 @@ def _statement_date(statement: Any, lines: list[str]) -> date:
             resolved.day,
             tzinfo=UTC,
         )
-        return resolved
+        return resolved, derived
     if not isinstance(raw_statement_date, datetime):
         raise _metadata_failure("statement_date", "missing", [])
-    return raw_statement_date.date()
+    return raw_statement_date.date(), False
 
 
-def _fallback_statement_date(statement: Any, lines: list[str]) -> date | None:
+def _fallback_statement_date(statement: Any, lines: list[str]) -> tuple[date | None, bool]:
     """Cycle end when Monopoly cannot parse a Statement Date line.
 
     A labeled statement date wins, including a colon or the next line, and a
@@ -263,13 +272,30 @@ def _fallback_statement_date(statement: Any, lines: list[str]) -> date | None:
     range is next: dateparser rejects ``12 Feb 2026 - 11 Mar 2026``, which is
     the March PremierMiles shape, and the range end is the cycle end.
     Payment Due Date remains the cycle anchor when those are absent, and is
-    also stored as ``payment_due_date``. A warning names the field only. ``---``
+    also stored as ``payment_due_date``; that result is flagged as derived. ``---``
     is a blank due date, not a parsed date and not an ambiguous candidate. A
     filename month and year uses the last day of that month. Transaction dates
     are used only when one printed year places every transaction inside a
     35-day cycle. A zero-total statement with no transactions then uses one
     printed ``Month YYYY`` as that month's last day.
     """
+    printed = _printed_statement_date(lines)
+    if printed is not None:
+        return printed, False
+    due_date = _one_date(_payment_due_dates(lines))
+    if due_date is not None:
+        return due_date, True
+    filename_date = _filename_statement_date(getattr(statement, "file_path", None))
+    if filename_date is not None:
+        return filename_date, False
+    from_transactions = _statement_date_from_transactions(lines)
+    if from_transactions is not None:
+        return from_transactions, False
+    return _zero_balance_statement_date(lines), False
+
+
+def _printed_statement_date(lines: list[str]) -> date | None:
+    """The one statement date or statement-period end the text prints, else None."""
     for found in (
         _labeled_statement_dates(lines),
         _statement_period_ends(lines),
@@ -279,17 +305,7 @@ def _fallback_statement_date(statement: Any, lines: list[str]) -> date | None:
         resolved = _one_date(found)
         if resolved is not None:
             return resolved
-    due_date = _one_date(_payment_due_dates(lines))
-    if due_date is not None:
-        logger.warning("statement_date derived from payment_due_date")
-        return due_date
-    filename_date = _filename_statement_date(getattr(statement, "file_path", None))
-    if filename_date is not None:
-        return filename_date
-    from_transactions = _statement_date_from_transactions(lines)
-    if from_transactions is not None:
-        return from_transactions
-    return _zero_balance_statement_date(lines)
+    return None
 
 
 def _one_date(found: tuple[date, ...]) -> date | None:
@@ -814,7 +830,7 @@ def _minimum_due(lines: list[str], last4: str) -> Decimal | None:
     but none is this card's, the total is not this card's minimum, so it is
     left null rather than borrowed.
     """
-    own_row = re.compile(rf"(?<![\dXx*])(?:[\dXx*]{{4}}[\s-]*){{3}}{re.escape(last4)}(?!\d)")
+    own_row = _own_card_row(last4)
     any_row = re.compile(r"(?<![\dXx*])(?:[\dXx*]{4}[\s-]*){3}\d{4}(?!\d)")
     from_card_row, saw_other_cards = row_amount(lines, _MINIMUM_LABEL, own_row, any_row)
     if from_card_row is not None:
@@ -823,3 +839,50 @@ def _minimum_due(lines: list[str], last4: str) -> Decimal | None:
         logger.warning("statement minimum_due is not printed for this card; leaving it null")
         return None
     return optional_amount(lines, _MINIMUM_LABEL, "minimum_due")
+
+
+def _link_sibling(statement: Any, candidate: StatementCandidate) -> StatementCandidate | None:
+    """Take this card's real statement date, period and minimum from a sibling statement.
+
+    Citi 7045 prints a payment due date on every page but no statement date, and no
+    minimum. The same combined bill prints both in the sibling card's PDF, which lists
+    this card in its payment slip. The sibling is trusted only when it prints one
+    statement date, the same payment due date, a slip row for this card, and a cycle
+    that holds every posted row. Anything else returns None and the caller keeps the
+    date derived from the due date.
+    """
+    lines = [line for page in statement.pages for line in page.lines]
+    last4 = candidate.account_identifier
+    due_date = candidate.payment_due_date
+    if due_date is None or _payment_due_dates(lines) != (due_date,):
+        return None
+    try:
+        statement_date = _printed_statement_date(lines)
+    except StatementAdapterError:
+        return None
+    if statement_date is None or not 0 < (due_date - statement_date).days <= _CYCLE_SPAN_DAYS:
+        return None
+    if any(
+        max(row.provider_transaction_date, row.posting_date) > statement_date
+        for row in candidate.rows
+    ):
+        return None
+    own_row = _own_card_row(last4)
+    if not any(own_row.search(line) for line in lines):
+        return None
+    minimum_due, _saw_other_cards = row_amount(lines, _MINIMUM_LABEL, own_row)
+    institution = candidate.statement_identity.partition(":")[0]
+    digest = candidate.statement_identity.rpartition(":")[2]
+    return replace(
+        candidate,
+        statement_identity=f"{institution}:{statement_date.isoformat()}:{digest}",
+        statement_date=statement_date,
+        period_start=_cycle_start(statement_date),
+        period_end=statement_date,
+        minimum_due=minimum_due if minimum_due is not None else candidate.minimum_due,
+        statement_date_derived=False,
+    )
+
+
+def _own_card_row(last4: str) -> re.Pattern[str]:
+    return re.compile(rf"(?<![\dXx*])(?:[\dXx*]{{4}}[\s-]*){{3}}{re.escape(last4)}(?!\d)")

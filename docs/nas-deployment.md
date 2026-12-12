@@ -116,22 +116,33 @@ key configuration disables push. `BILLZEBUB_REMINDER_HOUR` defaults to 9 in
 Asia/Singapore. The worker needs HTTPS egress to the push service. The static
 build serves `public/sw.js` at `/sw.js`; browser registration is added separately.
 
-The payment metadata adapters are `citi-credit-7`, `dbs-credit-3`, and
+The payment metadata adapters are `citi-credit-8`, `dbs-credit-3`, and
 `uob-credit-4` (with the existing Monopoly version prefix). Citi also stores
 optional amount past due on the Extraction; UOB scopes payment facts to each
 card in a combined statement. Payment labels are read from `pdftotext` layout
 lines by column: a label may follow unrelated text on its line, and its value
 may be beside it or under it in the same column.
 
+A Citi card whose statement prints no statement date (7045) first takes it from its
+payment due date and is marked derived. When another Citi card's statement from the
+same cycle (6421) is already an accepted Extraction, shares the due date and lists
+the card in its payment slip, the worker takes the real statement date, period and
+minimum from it and records `sibling_link` in the Extraction's validation report.
+Otherwise the derived date stays and one warning says so. Each distinct adapter
+warning is logged once per extraction.
+
 Check the adapters against real PDFs before any `--apply`. The probe is read-only
 (no database, inbox or artifact writes) and prints, per card, which fields were
 found plus dates and amounts, never rows, descriptions or card numbers:
 
 ```
-python -m billzebub.statement_probe [--account <last4>] [--password-env NAME] FILE.pdf ...
+python -m billzebub.statement_probe [--account <last4>] [--sibling FILE.pdf ...] \
+    [--password-env NAME] FILE.pdf ...
 ```
 
-`--account` is only for Citi statements that print no card number.
+`--account` is only for Citi statements that print no card number. `--sibling` names
+another card's statement from the same cycle; the probe reads it only to fill a derived
+statement date, and each card line reports `statement_date_source`.
 
 Preview the latest statement per card with `billzebub statements reextract-latest
 --all`, or use `--account <id>` for one card. Add `--apply` to use the existing
