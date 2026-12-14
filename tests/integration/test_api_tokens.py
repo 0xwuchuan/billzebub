@@ -4,6 +4,7 @@ import hashlib
 import json
 import re
 import stat
+import sys
 from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -502,3 +503,45 @@ def test_credential_responses_are_never_gzipped(harness: Harness) -> None:
     logout = client.delete("/api/auth/token-session", headers={**CSRF, **gzip})
     assert logout.status_code == 204
     assert "content-encoding" not in logout.headers
+
+
+def test_cli_stdout_pipe_writes_token_and_refuses_terminal(
+    database: Database,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setenv("BILLZEBUB_DEVELOPMENT_IDENTITY", OWNER)
+    args = [
+        "create",
+        "--user",
+        OWNER,
+        "--name",
+        "agent-e2e",
+        "--scopes",
+        "read,write",
+        "--out",
+        "-",
+    ]
+    manager = ApiTokenManager(database)
+
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+    capsys.readouterr()
+    assert main(args) == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "terminal" in captured.err
+    assert manager.list() == ()
+
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: False)
+    assert main(args) == 0
+    captured = capsys.readouterr()
+    lines = captured.out.splitlines(keepends=True)
+    assert len(lines) == 1
+    assert lines[0].endswith("\n")
+    plaintext = lines[0].rstrip("\n")
+    token_id = manager.authenticate(plaintext, "127.0.0.1").token_id
+    metadata = json.loads(captured.err)
+    assert metadata["id"] == str(token_id)
+    assert metadata["out"] == "-"
+    assert plaintext not in captured.err
+    assert len(manager.list()) == 1

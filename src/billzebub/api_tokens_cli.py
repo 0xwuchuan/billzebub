@@ -46,7 +46,12 @@ def main(argv: list[str] | None = None) -> int:
     create.add_argument("--user", required=True)
     create.add_argument("--name", required=True)
     create.add_argument("--scopes", required=True)
-    create.add_argument("--out", type=Path, required=True)
+    create.add_argument(
+        "--out",
+        type=Path,
+        required=True,
+        help="token file, or - to write the raw token to stdout (refused on a terminal)",
+    )
     create.add_argument("--expires-days", type=int)
     create.add_argument("--force", action="store_true")
     listing = commands.add_parser("list")
@@ -64,7 +69,16 @@ def main(argv: list[str] | None = None) -> int:
             scopes = parse_scopes(args.scopes)
             if args.expires_days is not None and args.expires_days <= 0:
                 raise ValueError("expiry days must be positive")
-            if not args.out.parent.is_dir():
+            to_stdout = str(args.out) == "-"
+            if to_stdout:
+                # Refuse before minting so no credential is ever created for a terminal.
+                if sys.stdout.isatty():
+                    print(
+                        "--out - requires stdout to be a pipe or file, not a terminal.",
+                        file=sys.stderr,
+                    )
+                    return 2
+            elif not args.out.parent.is_dir():
                 raise ValueError("output directory must already exist")
             expires = (
                 None
@@ -74,6 +88,29 @@ def main(argv: list[str] | None = None) -> int:
             database = Database(settings)
             manager = ApiTokenManager(database)
             issued = manager.create(owner, args.name, scopes, expires)
+            if to_stdout:
+                try:
+                    sys.stdout.write(issued.plaintext + "\n")
+                    sys.stdout.flush()
+                except BaseException:
+                    manager.revoke(issued.id)
+                    raise
+                print(
+                    json.dumps(
+                        {
+                            "id": str(issued.id),
+                            "prefix": issued.prefix,
+                            "name": issued.name,
+                            "owner": issued.owner_login,
+                            "scopes": sorted(issued.scopes),
+                            "expires_at": issued.expires_at,
+                            "out": "-",
+                        },
+                        default=str,
+                    ),
+                    file=sys.stderr,
+                )
+                return 0
             try:
                 _write_token(args.out, issued.plaintext, force=args.force)
             except BaseException:
