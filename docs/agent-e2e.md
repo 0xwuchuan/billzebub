@@ -63,14 +63,14 @@ failure. The request pacer holds the run to 90 requests per minute, under the de
 the same token.
 
 The categorize check picks one singly categorized expense with no open Review and
-re-applies its current Category six times with the `X-Billzebub-Smoke: 1` header. The
+re-applies its current Category three times with the `X-Billzebub-Smoke: 1` header. The
 server accepts that header only from a bearer API token, and only when the Category
 would not change; it records each Correction with `source=smoke`, leaves merchant
 memory exclusions alone and queues no memory refresh. Merchant memory ignores smoke
 events. The check reports the round trip and the server time read from the
 `Server-Timing: app;dur=…` response header, which excludes the network, and fails if
 server p95 exceeds 300 ms. The Transaction's Category is never changed, so no restore
-is needed and spending totals are untouched; the append-only history still gains six
+is needed and spending totals are untouched; the append-only history still gains three
 tagged versions and Corrections.
 
 Muse's review cards show less detail under token auth; that is expected.

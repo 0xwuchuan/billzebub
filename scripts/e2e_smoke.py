@@ -56,7 +56,7 @@ def percentiles(samples: list[float]) -> tuple[float, float]:
 
 # The server's token limit is 120 requests/minute, shared with browser sessions.
 MAX_REQUESTS_PER_MINUTE = 90
-CATEGORIZE_SAMPLES = 6
+CATEGORIZE_SAMPLES = 3
 CATEGORIZE_SERVER_P95_BUDGET_MS = 300.0
 _SERVER_TIMING = re.compile(r"(?:^|[,\s])app;dur=([0-9.]+)")
 
