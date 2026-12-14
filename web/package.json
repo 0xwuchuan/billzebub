@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "tsc -b && vite build",
+    "build": "tsc -b && vite build && node scripts/precompress.mjs dist",
     "dev": "vite",
     "format": "prettier --write .",
     "format:check": "prettier --check .",

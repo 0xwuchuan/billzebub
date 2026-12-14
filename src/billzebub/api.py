@@ -17,8 +17,8 @@ from zoneinfo import ZoneInfo
 from fastapi import Depends, FastAPI, Header, Query, Request, Response, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
+from starlette.middleware.gzip import GZipMiddleware
 
 from billzebub.agent_facade import (
     AgentFacade,
@@ -99,6 +99,7 @@ from billzebub.tokens import (
     TokenRotationError,
     TokenScope,
 )
+from billzebub.web_static import EnsureAcceptEncodingVary, SpaStaticFiles
 
 
 class ImportCatalogRuntime(Protocol):
@@ -2010,7 +2011,12 @@ def create_app(
         index = runtime.settings.web_root / "index.html"
         if not runtime.settings.web_root.is_dir() or not index.is_file():
             raise ValueError("web root must contain index.html")
-        app.mount("/", StaticFiles(directory=runtime.settings.web_root, html=True), name="web")
+        app.mount("/", SpaStaticFiles(directory=runtime.settings.web_root, html=True), name="web")
+
+    # Outermost so API JSON is gzipped too; static responses that already carry a
+    # build-time Content-Encoding (brotli or gzip) pass through untouched.
+    app.add_middleware(GZipMiddleware, minimum_size=500)
+    app.add_middleware(EnsureAcceptEncodingVary)
 
     return app
 
