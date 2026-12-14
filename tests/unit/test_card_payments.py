@@ -101,7 +101,7 @@ def test_push_copy_title_body_and_deep_link() -> None:
         currency="SGD",
     )
     account = SimpleNamespace(display_name="Citi PremierMiles Extra Rewards")
-    payload = reminder_payload(account, due, today)  # type: ignore[arg-type]
+    payload = reminder_payload(account, due, today)  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
     assert payload["title"] == "Citi PremierMiles Ex… due in 5 days"
     assert payload["body"] == "SGD 1,234.56 (min SGD 50.00) · due Fri 11 Dec"
     assert payload["url"] == f"/#/accounts/payments/{due.id}"
@@ -112,11 +112,11 @@ def test_push_copy_title_body_and_deep_link() -> None:
     empty = SimpleNamespace(
         due_date=date(2026, 12, 11), statement_balance=None, minimum_due=None, currency="SGD"
     )
-    assert reminder_body(empty, today) == "Amount not available yet · due Fri 11 Dec"  # type: ignore[arg-type]
+    assert reminder_body(empty, today) == "Amount not available yet · due Fri 11 Dec"  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
     overdue = SimpleNamespace(
         due_date=date(2026, 12, 5),
         statement_balance=Decimal("10"),
         minimum_due=None,
         currency="SGD",
     )
-    assert reminder_body(overdue, today) == "Still unpaid · SGD 10.00 · was due Sat 5 Dec"  # type: ignore[arg-type]
+    assert reminder_body(overdue, today) == "Still unpaid · SGD 10.00 · was due Sat 5 Dec"  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]

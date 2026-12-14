@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -122,7 +122,7 @@ class _Setup:
             password_root=tmp_path / "statement-passwords",
         )
 
-    def extract(self, last4: str, build: object, name: str) -> UUID:
+    def extract(self, last4: str, build: Callable[[Path], object], name: str) -> UUID:
         pdf = self.tmp_path / name
         build(pdf)  # type: ignore[operator]
         artifact = ArtifactCapture(self.store, self.database).capture_file(

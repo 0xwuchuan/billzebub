@@ -110,7 +110,10 @@ class ReadyHandler(BaseHTTPRequestHandler):
         self.send_response(404)
         self.end_headers()
 
-    def log_message(self, _format: str, *_args: object) -> None:
+    # Named _format, not format, to avoid shadowing the builtin.
+    def log_message(
+        self, _format: str, *_args: object
+    ) -> None:  # ty: ignore[lost-keyword-for-regular-parameter]
         return
 
 

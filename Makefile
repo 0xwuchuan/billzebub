@@ -35,7 +35,7 @@ lint: check-private check-secrets
 	pnpm --dir web lint
 
 typecheck:
-	uv run mypy
+	uv run ty check
 	pnpm --dir web typecheck
 
 test: test-python test-web

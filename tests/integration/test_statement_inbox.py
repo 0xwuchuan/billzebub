@@ -1,4 +1,4 @@
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -162,7 +162,7 @@ def _account(database: Database, slug: str) -> None:
 
 
 @contextmanager
-def _db_activity(database: Database) -> Iterator[dict[str, int]]:
+def _db_activity(database: Database) -> Generator[dict[str, int]]:
     stats = {"writes": 0, "commits": 0}
 
     def before_execute(

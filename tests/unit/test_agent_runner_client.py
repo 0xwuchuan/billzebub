@@ -114,7 +114,7 @@ def test_http_client_uses_idempotency_and_if_match(monkeypatch: pytest.MonkeyPat
 def test_http_errors_do_not_include_the_token(monkeypatch: pytest.MonkeyPatch) -> None:
     def fake_urlopen(request: Any, timeout: float) -> None:
         del timeout
-        raise HTTPError(request.full_url, 401, "nope", hdrs=None, fp=None)  # type: ignore[arg-type]
+        raise HTTPError(request.full_url, 401, "nope", hdrs=None, fp=None)  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
 
     monkeypatch.setattr("scripts.agent.agent_api.urlopen", fake_urlopen)
     with pytest.raises(AgentApiError, match="HTTP 401") as error:

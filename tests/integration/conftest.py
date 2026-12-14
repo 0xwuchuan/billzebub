@@ -24,7 +24,10 @@ def _sqlalchemy_url(url: str) -> str:
 def migrated_database(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Database]:
     configured_url = os.environ.get("TEST_DATABASE_URL")
     if configured_url is None:
-        pytest.skip("TEST_DATABASE_URL is not configured")
+        # ty misreads pytest.skip, typed via pytest's _WithException callable protocol.
+        pytest.skip(  # ty: ignore[invalid-argument-type]
+            "TEST_DATABASE_URL is not configured"  # ty: ignore[too-many-positional-arguments]
+        )
 
     database_url = _sqlalchemy_url(configured_url)
     prior_url = os.environ.get("BILLZEBUB_DATABASE_URL")

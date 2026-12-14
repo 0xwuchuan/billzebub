@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator
+from collections.abc import Generator, Iterable
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
@@ -364,7 +364,7 @@ class ImportCatalog:
 
 
 @contextmanager
-def _purge_triggers_disabled(session: Session) -> Iterator[None]:
+def _purge_triggers_disabled(session: Session) -> Generator[None]:
     session.execute(text("ALTER TABLE extraction DISABLE TRIGGER extraction_append_only"))
     session.execute(text("ALTER TABLE review_event DISABLE TRIGGER review_event_append_only"))
     try:

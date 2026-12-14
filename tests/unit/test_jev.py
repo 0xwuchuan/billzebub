@@ -41,7 +41,7 @@ TYPESAFE_KEY = "synthetic-typesafe-key"
 def _config(**overrides: object) -> JevClientConfig:
     values: dict[str, object] = {"typesafe_api_key": TYPESAFE_KEY}
     values.update(overrides)
-    return JevClientConfig(**values)  # type: ignore[arg-type]
+    return JevClientConfig(**values)  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
 
 
 def _category() -> JevCategory:
@@ -57,7 +57,7 @@ def _subject(**overrides: object) -> JevSubject:
         "kind": "expense",
     }
     values.update(overrides)
-    return JevSubject(**values)  # type: ignore[arg-type]
+    return JevSubject(**values)  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
 
 
 class FakeChoiceAnswer:
