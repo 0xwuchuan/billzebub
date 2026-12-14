@@ -6,7 +6,7 @@ import os
 import tempfile
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -18,7 +18,6 @@ from fastapi import Depends, FastAPI, Header, Query, Request, Response, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
-from starlette.middleware.gzip import GZipMiddleware
 
 from billzebub.agent_facade import (
     AgentFacade,
@@ -26,6 +25,14 @@ from billzebub.agent_facade import (
     CategorizationCommand,
     ProposalCommand,
     ProposalType,
+)
+from billzebub.api_tokens import (
+    ApiTokenAuthenticationError,
+    ApiTokenManager,
+    ApiTokenPrincipal,
+    ApiTokenRateLimiter,
+    ApiTokenScope,
+    allowed_owner,
 )
 from billzebub.apple_wallet import AppleWalletCaptureOutcome, AppleWalletIngestion
 from billzebub.artifact_capture import ArtifactCapture
@@ -99,7 +106,101 @@ from billzebub.tokens import (
     TokenRotationError,
     TokenScope,
 )
-from billzebub.web_static import EnsureAcceptEncodingVary, SpaStaticFiles
+from billzebub.web_static import (
+    EnsureAcceptEncodingVary,
+    SecretSafeGZipMiddleware,
+    SpaStaticFiles,
+)
+
+# Explicit allowlist: new owner routes deny tokens until deliberately classified.
+# PDF bytes, decrypted statement text, passwords and secret references must never
+# be returned by an allowed route (including nested diagnostic dictionaries).
+TOKEN_ROUTE_SCOPES: dict[tuple[str, str], ApiTokenScope] = {
+    ("GET", "/api/v1/whoami"): ApiTokenScope.READ,
+    ("GET", "/api/v1/imports"): ApiTokenScope.READ,
+    ("POST", "/api/v1/imports/dismiss-failed"): ApiTokenScope.WRITE,
+    ("GET", "/api/v1/imports/{extraction_id}"): ApiTokenScope.READ,
+    ("POST", "/api/v1/imports/{extraction_id}/dismiss"): ApiTokenScope.WRITE,
+    ("GET", "/api/v1/statement-coverage"): ApiTokenScope.READ,
+    ("GET", "/api/v1/categories"): ApiTokenScope.READ,
+    ("POST", "/api/v1/categories"): ApiTokenScope.WRITE,
+    ("GET", "/api/v1/categories/spending"): ApiTokenScope.READ,
+    ("GET", "/api/v1/categories/{category_id}"): ApiTokenScope.READ,
+    ("PATCH", "/api/v1/categories/{category_id}"): ApiTokenScope.WRITE,
+    ("DELETE", "/api/v1/categories/{category_id}"): ApiTokenScope.WRITE,
+    ("GET", "/api/v1/statement-adapters"): ApiTokenScope.READ,
+    ("GET", "/api/v1/financial-accounts"): ApiTokenScope.READ,
+    ("GET", "/api/v1/financial-accounts/{account_id}"): ApiTokenScope.READ,
+    ("PATCH", "/api/v1/financial-accounts/{account_id}"): ApiTokenScope.WRITE,
+    ("GET", "/api/v1/transactions"): ApiTokenScope.READ,
+    ("PUT", "/api/v1/transactions/{transaction_id}/category"): ApiTokenScope.WRITE,
+    ("GET", "/api/v1/transactions/{transaction_id}"): ApiTokenScope.READ,
+    ("GET", "/api/v1/recurrings"): ApiTokenScope.READ,
+    ("GET", "/api/v1/recurrings/proposed"): ApiTokenScope.READ,
+    ("GET", "/api/v1/recurrings/summary"): ApiTokenScope.READ,
+    ("POST", "/api/v1/recurrings"): ApiTokenScope.WRITE,
+    ("PATCH", "/api/v1/recurrings/{series_id}"): ApiTokenScope.WRITE,
+    ("POST", "/api/v1/recurrings/{series_id}/dismiss"): ApiTokenScope.WRITE,
+    ("POST", "/api/v1/recurrings/{series_id}/match"): ApiTokenScope.WRITE,
+    ("GET", "/api/v1/reviews"): ApiTokenScope.READ,
+    ("GET", "/api/v1/reviews/merchant-groups"): ApiTokenScope.READ,
+    ("POST", "/api/v1/reviews/merchant-groups/apply"): ApiTokenScope.WRITE,
+    ("POST", "/api/v1/reviews/merchant-groups/undo"): ApiTokenScope.WRITE,
+    ("POST", "/api/v1/merchant-memory/forget"): ApiTokenScope.WRITE,
+    ("GET", "/api/v1/merchant-memory"): ApiTokenScope.READ,
+    ("GET", "/api/v1/reviews/{review_id}"): ApiTokenScope.READ,
+    ("POST", "/api/v1/reviews/{review_id}/decisions"): ApiTokenScope.WRITE,
+    ("GET", "/api/v1/push/vapid-public-key"): ApiTokenScope.READ,
+    ("GET", "/api/v1/push-subscriptions"): ApiTokenScope.READ,
+    ("GET", "/api/v1/payment-dues"): ApiTokenScope.READ,
+    ("GET", "/api/v1/payment-dues/{payment_due_id}"): ApiTokenScope.READ,
+    ("PATCH", "/api/v1/payment-dues/{payment_due_id}"): ApiTokenScope.WRITE,
+    ("POST", "/api/v1/payment-dues/{payment_due_id}/reset"): ApiTokenScope.WRITE,
+    ("POST", "/api/v1/payment-dues/{payment_due_id}/paid"): ApiTokenScope.WRITE,
+    ("POST", "/api/v1/payment-dues/{payment_due_id}/undo-paid"): ApiTokenScope.WRITE,
+    (
+        "POST",
+        "/api/v1/ingestions/financial-accounts/{account_id}/reconcile",
+    ): ApiTokenScope.INGEST_TRIGGER,
+}
+
+# Responses under these prefixes can carry credentials: token-session cookies,
+# issued or rotated integration tokens, token prefixes. They are never gzipped so
+# compressed lengths cannot leak them (BREACH).
+UNCOMPRESSED_CREDENTIAL_PREFIXES: tuple[str, ...] = ("/api/auth/", "/api/v1/tokens")
+
+HUMAN_ONLY_ROUTES: frozenset[tuple[str, str]] = frozenset(
+    {
+        # Integration credential metadata and management are human-only.
+        ("GET", "/api/v1/tokens"),
+        # Issues integration credentials.
+        ("POST", "/api/v1/tokens"),
+        # Reveals replacement integration credentials.
+        ("POST", "/api/v1/tokens/{token_id}/rotate"),
+        # Revokes integration credentials.
+        ("POST", "/api/v1/tokens/{token_id}/revoke"),
+        # Configures statement password secret references.
+        ("POST", "/api/v1/financial-accounts"),
+        # Changes ingestion identity mappings; account writes are PATCH only.
+        ("POST", "/api/v1/financial-accounts/{account_id}/aliases"),
+        # Registers a notification device.
+        ("POST", "/api/v1/push-subscriptions"),
+        # Removes a notification device.
+        ("DELETE", "/api/v1/push-subscriptions/{subscription_id}"),
+        # Sends a device notification.
+        ("POST", "/api/v1/push-subscriptions/{subscription_id}/test"),
+    }
+)
+
+
+class ApiTokenRuntime(Protocol):
+    def authenticate(self, plaintext: str, client_ip: str) -> ApiTokenPrincipal: ...
+
+    def authenticate_session(self, cookie_value: str, client_ip: str) -> ApiTokenPrincipal: ...
+
+    def create_session(self, token_id: UUID) -> tuple[str, datetime]: ...
+
+    def revoke_session(self, cookie_value: str) -> None: ...
 
 
 class ImportCatalogRuntime(Protocol):
@@ -686,11 +787,13 @@ class ProblemError(Exception):
         code: str,
         title: str,
         extras: dict[str, Any] | None = None,
+        headers: dict[str, str] | None = None,
     ) -> None:
         self.status_code = status_code
         self.code = code
         self.title = title
         self.extras = extras or {}
+        self.headers = headers
 
 
 @dataclass(slots=True)
@@ -705,6 +808,8 @@ class Runtime:
     owner_workspace: OwnerWorkspaceRuntime | None
     agent_facade: AgentFacadeRuntime | None
     token_manager: TokenRuntime | None
+    api_tokens: ApiTokenRuntime | None
+    api_token_rate_limiter: ApiTokenRateLimiter
     owner_tokens: OwnerTokenRuntime | None
     account_bootstrap: AccountBootstrapRuntime | None
     account_aliases: AccountAliasRuntime | None
@@ -728,6 +833,7 @@ def create_app(
     account_aliases: AccountAliasRuntime | None = None,
     apple_wallet_ingestion: AppleWalletRuntime | None = None,
     recurrings: RecurringCatalogRuntime | None = None,
+    api_tokens: ApiTokenRuntime | None = None,
 ) -> FastAPI:
     """Build the HTTP process without creating hidden global dependencies."""
     resolved_settings = settings or Settings()
@@ -739,6 +845,7 @@ def create_app(
     resolved_review_actions = review_actions
     resolved_owner_workspace = owner_workspace
     resolved_agent_facade = agent_facade
+    resolved_api_tokens = api_tokens
     resolved_token_manager = token_manager
     resolved_owner_tokens = owner_tokens
     resolved_account_bootstrap = account_bootstrap
@@ -767,6 +874,9 @@ def create_app(
         resolved_owner_workspace = resolved_owner_workspace or OwnerWorkspace(resolved_database)
         resolved_agent_facade = resolved_agent_facade or AgentFacade(resolved_database)
         resolved_token_manager = resolved_token_manager or TokenManager(resolved_database)
+        resolved_api_tokens = resolved_api_tokens or ApiTokenManager(
+            resolved_database, session_minutes=resolved_settings.api_token_session_minutes
+        )
         if resolved_owner_tokens is None and isinstance(resolved_token_manager, TokenManager):
             resolved_owner_tokens = resolved_token_manager
         if resolved_account_bootstrap is None:
@@ -810,6 +920,10 @@ def create_app(
         owner_workspace=resolved_owner_workspace,
         agent_facade=resolved_agent_facade,
         token_manager=resolved_token_manager,
+        api_tokens=resolved_api_tokens,
+        api_token_rate_limiter=ApiTokenRateLimiter(
+            resolved_settings.api_token_rate_limit_per_minute
+        ),
         owner_tokens=resolved_owner_tokens,
         account_bootstrap=resolved_account_bootstrap,
         account_aliases=resolved_account_aliases,
@@ -829,6 +943,7 @@ def create_app(
     async def problem_response(_request: Request, error: ProblemError) -> JSONResponse:
         return JSONResponse(
             status_code=error.status_code,
+            headers=error.headers,
             content=Problem(
                 type=f"https://billzebub.local/problems/{error.code}",
                 title=error.title,
@@ -869,23 +984,72 @@ def create_app(
         response_status = status.HTTP_200_OK if ready_now else status.HTTP_503_SERVICE_UNAVAILABLE
         return JSONResponse(status_code=response_status, content=body)
 
+    def api_token_resource() -> ApiTokenRuntime:
+        if runtime.api_tokens is None:
+            raise ProblemError(401, "api_token_invalid", "Invalid API credential")
+        return runtime.api_tokens
+
+    def personal_principal(
+        request: Request, *, via: Literal["bearer", "session"]
+    ) -> ApiTokenPrincipal:
+        manager = api_token_resource()
+        client_ip = request.client.host if request.client is not None else ""
+        try:
+            if via == "bearer":
+                scheme, separator, plaintext = request.headers.get("authorization", "").partition(
+                    " "
+                )
+                if (
+                    scheme.casefold() != "bearer"
+                    or not separator
+                    or not plaintext.startswith("bzp_v1_")
+                ):
+                    raise ApiTokenAuthenticationError("invalid API credential")
+                principal = manager.authenticate(plaintext, client_ip)
+            else:
+                principal = manager.authenticate_session(
+                    request.cookies.get("bzb_token_session", ""), client_ip
+                )
+            if not allowed_owner(principal.owner_login, runtime.settings):
+                raise ApiTokenAuthenticationError("invalid API credential")
+        except ApiTokenAuthenticationError:
+            raise ProblemError(401, "api_token_invalid", "Invalid API credential") from None
+        request.state.api_token_principal = principal
+        retry_after = runtime.api_token_rate_limiter.check(principal.token_id)
+        if retry_after:
+            raise ProblemError(
+                429,
+                "api_token_rate_limited",
+                "API token rate limited",
+                headers={"Retry-After": str(retry_after)},
+            )
+        return principal
+
     def owner(request: Request) -> OwnerIdentity:
+        principal = None
+        if "authorization" in request.headers:
+            principal = personal_principal(request, via="bearer")
+        elif "bzb_token_session" in request.cookies:
+            principal = personal_principal(request, via="session")
+        if principal is not None:
+            required_scope = TOKEN_ROUTE_SCOPES.get((request.method, request.scope["route"].path))
+            if required_scope is None:
+                raise ProblemError(403, "api_token_forbidden", "API token forbidden")
+            if required_scope not in principal.scopes:
+                raise ProblemError(
+                    403, "api_token_scope_insufficient", "API token scope insufficient"
+                )
+            # OwnerActors.resolve keeps the existing actor label on conflict.
+            return OwnerIdentity(login=principal.owner_login, name=principal.owner_login)
         client_host = request.client.host if request.client is not None else ""
         try:
             return resolve_owner(
-                request.headers,
-                client_host=client_host,
-                settings=runtime.settings,
+                request.headers, client_host=client_host, settings=runtime.settings
             )
         except IdentityError as error:
-            raise ProblemError(
-                status.HTTP_401_UNAUTHORIZED,
-                "owner_identity_required",
-                "Owner identity required",
-            ) from error
+            raise ProblemError(401, "owner_identity_required", "Owner identity required") from error
 
-    def browser_mutation(request: Request) -> OwnerIdentity:
-        identity = owner(request)
+    def check_browser_csrf(request: Request) -> None:
         origin = request.headers.get("origin")
         expected_origin = f"{request.url.scheme}://{request.headers.get('host', '')}"
         content_type = request.headers.get("content-type", "").split(";", 1)[0].strip()
@@ -894,12 +1058,50 @@ def create_app(
             or content_type != "application/json"
             or request.headers.get("x-billzebub-csrf") != "bzb-spa"
         ):
-            raise ProblemError(
-                status.HTTP_403_FORBIDDEN,
-                "browser_mutation_forbidden",
-                "Browser mutation forbidden",
-            )
+            raise ProblemError(403, "browser_mutation_forbidden", "Browser mutation forbidden")
+
+    def browser_mutation(request: Request) -> OwnerIdentity:
+        identity = owner(request)
+        principal = getattr(request.state, "api_token_principal", None)
+        if principal is None or principal.via != "bearer":
+            check_browser_csrf(request)
         return identity
+
+    @app.post("/api/auth/token-session", status_code=201)
+    def create_token_session(request: Request, response: Response) -> dict[str, Any]:
+        principal = personal_principal(request, via="bearer")
+        try:
+            cookie, expires_at = api_token_resource().create_session(principal.token_id)
+        except ApiTokenAuthenticationError:
+            raise ProblemError(401, "api_token_invalid", "Invalid API credential") from None
+        max_age = max(0, min(1800, int((expires_at - datetime.now(UTC)).total_seconds())))
+        response.set_cookie(
+            "bzb_token_session",
+            cookie,
+            max_age=max_age,
+            expires=expires_at,
+            httponly=True,
+            secure=request.url.scheme == "https",
+            samesite="strict",
+            path="/",
+        )
+        response.headers["Cache-Control"] = "no-store"
+        return {"expires_at": expires_at, "scopes": sorted(principal.scopes)}
+
+    @app.delete("/api/auth/token-session", status_code=204)
+    def delete_token_session(request: Request) -> Response:
+        personal_principal(request, via="session")
+        check_browser_csrf(request)
+        api_token_resource().revoke_session(request.cookies["bzb_token_session"])
+        response = Response(status_code=204, headers={"Cache-Control": "no-store"})
+        response.delete_cookie(
+            "bzb_token_session",
+            path="/",
+            httponly=True,
+            secure=request.url.scheme == "https",
+            samesite="strict",
+        )
+        return response
 
     def imports() -> ImportCatalogRuntime:
         if runtime.import_catalog is None:
@@ -1129,17 +1331,44 @@ def create_app(
             content={"status": outcome.status.value, "duplicate": outcome.duplicate},
         )
 
+    @app.post("/api/v1/ingestions/financial-accounts/{account_id}/reconcile", status_code=202)
+    def reconcile_financial_account(
+        account_id: UUID,
+        _identity: OwnerIdentity = browser_mutation_dependency,
+        bootstrap: AccountBootstrapRuntime = account_bootstrap_dependency,
+    ) -> dict[str, bool]:
+        try:
+            bootstrap.get(account_id)
+        except FinancialAccountSetupError:
+            raise ProblemError(
+                404, "financial_account_not_found", "Financial Account not found"
+            ) from None
+        if not isinstance(runtime.database, Database):
+            raise ProblemError(503, "job_queue_unavailable", "Job queue unavailable")
+        JobQueue(runtime.database).enqueue(
+            "reconcile_financial_account",
+            {"financial_account_id": str(account_id)},
+            dedupe_key=str(account_id),
+        )
+        return {"enqueued": True}
+
     @app.get("/api/v1/whoami", tags=["owner"])
     def whoami(identity: OwnerIdentity = owner_dependency) -> dict[str, str]:
         return {"login": identity.login, "name": identity.name}
 
     @app.get("/api/v1/imports", tags=["imports"], response_model=None)
     def list_imports(
+        request: Request,
         include_dismissed: bool = False,
         _identity: OwnerIdentity = owner_dependency,
         catalog: ImportCatalogRuntime = imports_dependency,
     ) -> dict[str, tuple[ImportRecord, ...]]:
-        return {"items": catalog.list(include_dismissed=include_dismissed)}
+        return {
+            "items": tuple(
+                _public_import(item, request)
+                for item in catalog.list(include_dismissed=include_dismissed)
+            )
+        }
 
     @app.post(
         "/api/v1/imports/dismiss-failed",
@@ -1154,12 +1383,13 @@ def create_app(
 
     @app.get("/api/v1/imports/{extraction_id}", tags=["imports"], response_model=None)
     def get_import(
+        request: Request,
         extraction_id: UUID,
         _identity: OwnerIdentity = owner_dependency,
         catalog: ImportCatalogRuntime = imports_dependency,
     ) -> ImportRecord:
         try:
-            return catalog.get(extraction_id)
+            return _public_import(catalog.get(extraction_id), request)
         except ImportNotFoundError as error:
             raise ProblemError(
                 status.HTTP_404_NOT_FOUND,
@@ -1169,12 +1399,13 @@ def create_app(
 
     @app.post("/api/v1/imports/{extraction_id}/dismiss", tags=["imports"], response_model=None)
     def dismiss_import(
+        request: Request,
         extraction_id: UUID,
         _identity: OwnerIdentity = browser_mutation_dependency,
         catalog: ImportCatalogRuntime = imports_dependency,
     ) -> ImportRecord:
         try:
-            return catalog.dismiss(extraction_id)
+            return _public_import(catalog.dismiss(extraction_id), request)
         except ImportNotFoundError as error:
             raise ProblemError(
                 status.HTTP_404_NOT_FOUND,
@@ -1751,6 +1982,7 @@ def create_app(
 
     @app.get("/api/v1/reviews", tags=["owner"], response_model=OwnerReviewPageWire)
     def list_owner_reviews(
+        request: Request,
         cursor: str | None = None,
         limit: int = 50,
         review_status: PendingReviewStatus = PendingReviewStatus.PENDING,
@@ -1767,7 +1999,7 @@ def create_app(
             raise _owner_workspace_problem(error) from error
         return _owner_response(
             {
-                "items": [_owner_review(review) for review in page.items],
+                "items": [_owner_review(review, request) for review in page.items],
                 "next_cursor": page.next_cursor,
             }
         )
@@ -1857,6 +2089,7 @@ def create_app(
 
     @app.get("/api/v1/reviews/{review_id}", tags=["owner"], response_model=OwnerReviewWire)
     def get_owner_review(
+        request: Request,
         review_id: UUID,
         _identity: OwnerIdentity = owner_dependency,
         workspace: OwnerWorkspaceRuntime = owner_workspace_dependency,
@@ -1865,7 +2098,7 @@ def create_app(
             review = workspace.get_review(review_id)
         except OwnerWorkspaceError as error:
             raise _owner_workspace_problem(error) from error
-        return _owner_response(_owner_review(review), etag=_review_etag(review))
+        return _owner_response(_owner_review(review, request), etag=_review_etag(review))
 
     @app.post(
         "/api/v1/reviews/{review_id}/decisions",
@@ -1873,6 +2106,7 @@ def create_app(
         response_model=OwnerReviewWire,
     )
     def decide_owner_review(
+        request: Request,
         review_id: UUID,
         payload: OwnerReviewDecisionPayload,
         identity: OwnerIdentity = browser_mutation_dependency,
@@ -1893,7 +2127,7 @@ def create_app(
             )
         except (ReviewActionError, ReviewError) as error:
             raise _review_action_problem(error) from error
-        return _owner_response(_owner_review(review), etag=_review_etag(review))
+        return _owner_response(_owner_review(review, request), etag=_review_etag(review))
 
     @app.get("/api/v1/agent/transactions", tags=["agent"], response_model=AgentTransactionPageWire)
     def list_agent_transactions(
@@ -2015,7 +2249,12 @@ def create_app(
 
     # Outermost so API JSON is gzipped too; static responses that already carry a
     # build-time Content-Encoding (brotli or gzip) pass through untouched.
-    app.add_middleware(GZipMiddleware, minimum_size=500)
+    # Credential-bearing routes are never compressed (BREACH).
+    app.add_middleware(
+        SecretSafeGZipMiddleware,
+        minimum_size=500,
+        excluded_prefixes=UNCOMPRESSED_CREDENTIAL_PREFIXES,
+    )
     app.add_middleware(EnsureAcceptEncodingVary)
 
     return app
@@ -2145,7 +2384,7 @@ def _owner_transaction(transaction: Any) -> dict[str, Any]:
     }
 
 
-def _owner_review(review: Any) -> dict[str, Any]:
+def _owner_review(review: Any, request: Request) -> dict[str, Any]:
     return {
         "id": str(review.id),
         "subject_type": review.subject_type,
@@ -2155,7 +2394,7 @@ def _owner_review(review: Any) -> dict[str, Any]:
         "status": review.status.value,
         "version": review.version,
         "allowed_decisions": list(review.allowed_decisions),
-        "context": review.context,
+        "context": _public_diagnostics(review.context, request),
         "created_at": review.created_at.isoformat(),
         "updated_at": review.updated_at.isoformat(),
     }
@@ -2643,3 +2882,29 @@ def _verify_writable_directory(path: Path) -> None:
     finally:
         os.close(descriptor)
         Path(temporary_name).unlink(missing_ok=True)
+
+
+def _without_credentials(value: Any) -> Any:
+    """Dynamic human diagnostics must not expose password/secret properties either."""
+    if isinstance(value, dict):
+        return {
+            key: _without_credentials(item)
+            for key, item in value.items()
+            if (key == "password_configured" and isinstance(item, bool))
+            or ("password" not in key.casefold() and "secret" not in key.casefold())
+        }
+    if isinstance(value, list | tuple):
+        return [_without_credentials(item) for item in value]
+    return value
+
+
+def _public_diagnostics(value: dict[str, Any], request: Request) -> dict[str, Any]:
+    # Unstructured persisted context can contain raw statement descriptions or
+    # future parser details. Do not expose it across the personal-token boundary.
+    if getattr(request.state, "api_token_principal", None) is not None:
+        return {}
+    return _without_credentials(value)
+
+
+def _public_import(record: ImportRecord, request: Request) -> ImportRecord:
+    return replace(record, validation_report=_public_diagnostics(record.validation_report, request))

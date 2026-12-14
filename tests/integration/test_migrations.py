@@ -14,6 +14,8 @@ def test_migrations_create_current_foundation_tables(database: Database) -> None
 
     assert {
         "alembic_version",
+        "api_token",
+        "api_token_session",
         "artifact_arrival",
         "audit_actor",
         "category",

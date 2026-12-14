@@ -45,6 +45,8 @@ class Settings(BaseSettings):
     trust_tailscale_headers: bool = False
     tailscale_allowed_logins: tuple[str, ...] = ()
     development_identity: str | None = None
+    api_token_rate_limit_per_minute: int = Field(default=120, ge=1)
+    api_token_session_minutes: int = Field(default=30, ge=1, le=30)
     worker_poll_seconds: float = Field(default=1.0, gt=0, le=60)
     apple_wallet_timezone: str | None = None
     apple_wallet_max_bytes: int = Field(default=16 * 1024, gt=0, le=1024 * 1024)
