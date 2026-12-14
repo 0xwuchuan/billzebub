@@ -8,6 +8,7 @@ from mimetypes import guess_type
 from pathlib import PurePosixPath
 
 from starlette.datastructures import Headers
+from starlette.middleware.gzip import GZipMiddleware
 from starlette.responses import FileResponse, Response
 from starlette.staticfiles import NotModifiedResponse, StaticFiles
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
@@ -168,3 +169,28 @@ class EnsureAcceptEncodingVary:
             await send(message)
 
         await self.app(scope, receive, send_with_vary)
+
+
+class SecretSafeGZipMiddleware:
+    """Gzip responses except those that can carry credentials (BREACH defence).
+
+    Compressing a response that reflects attacker-influenced input next to a
+    secret (token, session value, CSRF value) leaks the secret through the
+    compressed length. Routes under excluded_prefixes therefore bypass the
+    gzip layer entirely, whatever the client's Accept-Encoding.
+    """
+
+    def __init__(
+        self, app: ASGIApp, *, minimum_size: int, excluded_prefixes: tuple[str, ...]
+    ) -> None:
+        self.app = app
+        self.gzip = GZipMiddleware(app, minimum_size=minimum_size)
+        self.excluded_prefixes = excluded_prefixes
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "http" and str(scope.get("path", "")).startswith(
+            self.excluded_prefixes
+        ):
+            await self.app(scope, receive, send)
+            return
+        await self.gzip(scope, receive, send)

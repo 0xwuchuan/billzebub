@@ -233,3 +233,47 @@ def test_encoding_and_cache_helpers() -> None:
     assert cache_control_for("/") == "no-cache"
     assert cache_control_for("/sw.js") == "no-cache"
     assert cache_control_for("/site.webmanifest") is None
+
+
+def test_credential_routes_bypass_gzip_but_other_json_is_compressed() -> None:
+    from starlette.applications import Starlette
+    from starlette.requests import Request
+    from starlette.responses import JSONResponse
+    from starlette.routing import Route
+
+    from billzebub.api import UNCOMPRESSED_CREDENTIAL_PREFIXES
+    from billzebub.web_static import SecretSafeGZipMiddleware
+
+    def big(_request: Request) -> JSONResponse:
+        return JSONResponse({"value": "x" * 5000})
+
+    paths = ["/api/auth/token-session", "/api/v1/tokens", "/api/v1/tokens/abc/rotate"]
+    inner = Starlette(routes=[Route(path, big) for path in [*paths, "/api/v1/transactions"]])
+    app = SecretSafeGZipMiddleware(
+        inner, minimum_size=500, excluded_prefixes=UNCOMPRESSED_CREDENTIAL_PREFIXES
+    )
+    client = TestClient(app)
+    for path in paths:
+        response = client.get(path, headers={"Accept-Encoding": "gzip"})
+        assert response.status_code == 200
+        assert "content-encoding" not in response.headers, path
+    control = client.get("/api/v1/transactions", headers={"Accept-Encoding": "gzip"})
+    assert control.headers["content-encoding"] == "gzip"
+
+
+def test_every_credential_route_is_under_an_uncompressed_prefix() -> None:
+    from fastapi.routing import APIRoute
+
+    from billzebub.api import UNCOMPRESSED_CREDENTIAL_PREFIXES
+
+    app = create_app(Settings(), FakeDatabase())
+    paths = {route.path for route in app.routes if isinstance(route, APIRoute)}
+    credential_paths = {path for path in paths if path.startswith(("/api/auth", "/api/v1/tokens"))}
+    assert {
+        "/api/auth/token-session",
+        "/api/v1/tokens",
+        "/api/v1/tokens/{token_id}/rotate",
+        "/api/v1/tokens/{token_id}/revoke",
+    } <= credential_paths
+    for path in credential_paths:
+        assert path.startswith(UNCOMPRESSED_CREDENTIAL_PREFIXES), path

@@ -18,7 +18,6 @@ from fastapi import Depends, FastAPI, Header, Query, Request, Response, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
-from starlette.middleware.gzip import GZipMiddleware
 
 from billzebub.agent_facade import (
     AgentFacade,
@@ -107,7 +106,11 @@ from billzebub.tokens import (
     TokenRotationError,
     TokenScope,
 )
-from billzebub.web_static import EnsureAcceptEncodingVary, SpaStaticFiles
+from billzebub.web_static import (
+    EnsureAcceptEncodingVary,
+    SecretSafeGZipMiddleware,
+    SpaStaticFiles,
+)
 
 # Explicit allowlist: new owner routes deny tokens until deliberately classified.
 # PDF bytes, decrypted statement text, passwords and secret references must never
@@ -160,6 +163,11 @@ TOKEN_ROUTE_SCOPES: dict[tuple[str, str], ApiTokenScope] = {
         "/api/v1/ingestions/financial-accounts/{account_id}/reconcile",
     ): ApiTokenScope.INGEST_TRIGGER,
 }
+
+# Responses under these prefixes can carry credentials: token-session cookies,
+# issued or rotated integration tokens, token prefixes. They are never gzipped so
+# compressed lengths cannot leak them (BREACH).
+UNCOMPRESSED_CREDENTIAL_PREFIXES: tuple[str, ...] = ("/api/auth/", "/api/v1/tokens")
 
 HUMAN_ONLY_ROUTES: frozenset[tuple[str, str]] = frozenset(
     {
@@ -2241,7 +2249,12 @@ def create_app(
 
     # Outermost so API JSON is gzipped too; static responses that already carry a
     # build-time Content-Encoding (brotli or gzip) pass through untouched.
-    app.add_middleware(GZipMiddleware, minimum_size=500)
+    # Credential-bearing routes are never compressed (BREACH).
+    app.add_middleware(
+        SecretSafeGZipMiddleware,
+        minimum_size=500,
+        excluded_prefixes=UNCOMPRESSED_CREDENTIAL_PREFIXES,
+    )
     app.add_middleware(EnsureAcceptEncodingVary)
 
     return app

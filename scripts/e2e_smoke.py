@@ -216,8 +216,12 @@ class Smoke:
             self.check(
                 f"denial {method} {path}", lambda method=method, path=path: self.deny(method, path)
             )
-        for name in ("bzb_token_session", "arbitrary"):
-            self.check(f"raw token cookie {name}", lambda name=name: self.deny_cookie(name))
+        # Only the session cookie name is consulted; it must fail closed for a raw
+        # token. Other cookie names are ignored, so on a tailnet or loopback dev
+        # host the request falls back to the human identity path (covered by tests).
+        self.check(
+            "raw token cookie bzb_token_session", lambda: self.deny_cookie("bzb_token_session")
+        )
         for path in READ_PATHS:
             self.check(f"latency {path}", lambda path=path: self.latency(path))
         return int(self.failures > 0)

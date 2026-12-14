@@ -468,3 +468,37 @@ def test_dynamic_diagnostics_are_filtered_at_every_response_seam(
     )
     assert dismissed.status_code == 200
     assert dismissed.json()["validation_report"] == {}
+
+
+def test_credential_responses_are_never_gzipped(harness: Harness) -> None:
+    gzip = {"Accept-Encoding": "gzip"}
+    client = harness.client
+    issued = []
+    for index in range(8):
+        response = client.post(
+            "/api/v1/tokens",
+            headers={**HUMAN, **gzip},
+            json={"name": f"synthetic-{index}", "kind": "agent", "scopes": ["agent:read"]},
+        )
+        assert response.status_code == 201, response.text
+        assert "content-encoding" not in response.headers
+        issued.append(response.json()["id"])
+    listing = client.get("/api/v1/tokens", headers={**HUMAN, **gzip})
+    assert listing.status_code == 200
+    # Large enough that the gzip layer would compress it if it were not excluded.
+    assert len(listing.content) > 500
+    assert "content-encoding" not in listing.headers
+    rotated = client.post(f"/api/v1/tokens/{issued[0]}/rotate", headers={**HUMAN, **gzip})
+    assert rotated.status_code in {200, 201}, rotated.text
+    assert "content-encoding" not in rotated.headers
+    revoked = client.post(f"/api/v1/tokens/{issued[1]}/revoke", headers={**HUMAN, **gzip})
+    assert revoked.status_code < 300, revoked.text
+    assert "content-encoding" not in revoked.headers
+
+    token = harness.issue()
+    session = client.post("/api/auth/token-session", headers={**bearer(token), **gzip})
+    assert session.status_code == 201
+    assert "content-encoding" not in session.headers
+    logout = client.delete("/api/auth/token-session", headers={**CSRF, **gzip})
+    assert logout.status_code == 204
+    assert "content-encoding" not in logout.headers
