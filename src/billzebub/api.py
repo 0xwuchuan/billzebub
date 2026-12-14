@@ -544,7 +544,7 @@ class RecurringSummaryWire(BaseModel):
 
 
 class AppleWalletCaptureWire(BaseModel):
-    status: Literal["accepted", "review_required"]
+    status: Literal["accepted", "review_required", "ignored"]
     duplicate: bool
 
 

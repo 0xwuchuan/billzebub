@@ -34,8 +34,14 @@ class FakeTokenManager:
 
 
 class FakeAppleWalletIngestion:
-    def __init__(self, *, duplicate: bool = False) -> None:
+    def __init__(
+        self,
+        *,
+        duplicate: bool = False,
+        status: AppleWalletCaptureStatus = AppleWalletCaptureStatus.ACCEPTED,
+    ) -> None:
         self.duplicate = duplicate
+        self.status = status
         self.body: bytes | None = None
         self.received_at: datetime | None = None
         self.actor_id: UUID | None = None
@@ -50,7 +56,7 @@ class FakeAppleWalletIngestion:
         self.body = body
         self.received_at = received_at
         self.actor_id = actor_id
-        return AppleWalletCaptureOutcome(AppleWalletCaptureStatus.ACCEPTED, self.duplicate)
+        return AppleWalletCaptureOutcome(self.status, self.duplicate)
 
 
 def test_apple_wallet_endpoint_requires_scoped_bearer_and_preserves_raw_body(
@@ -108,3 +114,22 @@ def test_apple_wallet_endpoint_rejects_non_json_before_capture(tmp_path: Path) -
 
     assert response.status_code == 415
     assert response.json()["detail"] == "apple_wallet_content_type_invalid"
+
+
+def test_apple_wallet_endpoint_reports_ignored_deliveries_without_error(tmp_path: Path) -> None:
+    app = create_app(
+        Settings(artifact_root=tmp_path),
+        FakeDatabase(),
+        token_manager=FakeTokenManager(),
+        apple_wallet_ingestion=FakeAppleWalletIngestion(status=AppleWalletCaptureStatus.IGNORED),
+    )
+
+    with TestClient(app) as client:
+        response = client.post(
+            "/api/v1/ingestions/apple-wallet",
+            content=b"{}",
+            headers={"authorization": "Bearer synthetic-token", "content-type": "application/json"},
+        )
+
+    assert response.status_code == 202
+    assert response.json() == {"status": "ignored", "duplicate": False}

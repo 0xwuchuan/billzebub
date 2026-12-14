@@ -3,6 +3,7 @@ from uuid import UUID, uuid4
 
 import pytest
 
+from billzebub.apple_wallet import ReplayReport
 from billzebub.config import Settings
 from billzebub.entrypoints import cli
 from billzebub.financial_accounts import (
@@ -227,6 +228,81 @@ def test_apple_wallet_reprocess_cli_forwards_ids_and_prints_no_payload(
     assert output == "Apple Wallet reprocess completed for 1 Source Artifact(s).\n"
     assert "apple-pay" not in output
     assert "$" not in output
+
+
+def test_apple_wallet_replay_failed_cli_requires_an_explicit_mode(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.setattr(
+        cli,
+        "Settings",
+        lambda: Settings(
+            artifact_root=tmp_path / "artifacts",
+            apple_wallet_timezone="Asia/Singapore",
+        ),
+    )
+    monkeypatch.setattr(cli, "Database", FakeDatabase)
+
+    with pytest.raises(SystemExit):
+        cli.main(["apple-wallet", "replay-failed"])
+    with pytest.raises(SystemExit):
+        cli.main(["apple-wallet", "replay-failed", "--dry-run", "--apply"])
+
+
+class FakeReplayIngestion:
+    apply: bool | None = None
+
+    def __init__(self, *_args: object, **_kwargs: object) -> None:
+        pass
+
+    def replay_failed(self, *, apply: bool = False) -> ReplayReport:
+        type(self).apply = apply
+        return ReplayReport(
+            examined=5,
+            would_create=2,
+            would_match=1,
+            duplicate=1,
+            would_ignore={"zero_amount": 1},
+            still_rejected={"invalid_amount": 1},
+            applied=apply,
+            created=2 if apply else 0,
+            ignored=1 if apply else 0,
+        )
+
+
+@pytest.mark.parametrize("flag", ["--dry-run", "--apply"])
+def test_apple_wallet_replay_failed_cli_prints_counts_only(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    flag: str,
+) -> None:
+    monkeypatch.setattr(
+        cli,
+        "Settings",
+        lambda: Settings(
+            artifact_root=tmp_path / "artifacts",
+            apple_wallet_timezone="Asia/Singapore",
+        ),
+    )
+    monkeypatch.setattr(cli, "Database", FakeDatabase)
+    monkeypatch.setattr(cli, "AppleWalletIngestion", FakeReplayIngestion)
+
+    cli.main(["apple-wallet", "replay-failed", flag])
+
+    lines = capsys.readouterr().out.splitlines()
+    assert FakeReplayIngestion.apply is (flag == "--apply")
+    assert lines[0] == f"mode={'apply' if flag == '--apply' else 'dry-run'}"
+    assert lines[1:6] == [
+        "examined=5",
+        "would_create=2",
+        "would_match=1",
+        "duplicate=1",
+        "would_ignore.zero_amount=1",
+    ]
+    assert "still_rejected.invalid_amount=1" in lines
+    assert ("created=2" in lines) is (flag == "--apply")
 
 
 class FakeImportCatalog:

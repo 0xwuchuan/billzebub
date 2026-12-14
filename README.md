@@ -82,7 +82,29 @@ Token plaintext is displayed only by `token issue`; PostgreSQL stores its SHA-25
 
 ### Shortcut Real-time Claim setup
 
-Apple Wallet and PayLah Shortcuts share `POST /api/v1/ingestions/apple-wallet` and the `shortcut:claims:create` bearer token. Set `BILLZEBUB_APPLE_WALLET_TIMEZONE` to the owner's IANA timezone. Amounts must be `$`-prefixed text and dates must be local English text such as `7 Mar 2026 at 9:05 PM`. Currency comes from the resolved Financial Account. Unknown `schema_version` or `source` values fail closed.
+Apple Wallet and PayLah Shortcuts share `POST /api/v1/ingestions/apple-wallet` and the `shortcut:claims:create` bearer token. Set `BILLZEBUB_APPLE_WALLET_TIMEZONE` to the owner's IANA timezone. Currency comes from the resolved Financial Account, never from the payload.
+
+The parser accepts what iOS and Shortcuts actually emit: amounts like `90.00`, `$12.34`, `S$1,234.50`, `SGD 12.34`, `12,34`, `1.234,56`, `1 234.50`, or a JSON number. When the amount field holds notification text, its one money-like amount is used (`550.00 via PayNow on 26 Nov 2026 at 3:05 PM` reads as 550.00; `Paid S$1,234.50 to Acme` as 1234.50); text with two or more distinct amounts is an Attention Review (`ambiguous_amount`) that quotes the text, while repeats of the same amount count once and reference numbers do not count; text with no amount, reference numbers, sub-cent values and amounts with an ambiguous separator are still rejected. Dates like `7 Mar 2026 at 9:05 PM` with any Unicode space (iOS uses a narrow no-break space before AM/PM), `7 March 2026, 21:05`, `Sat, 7 Mar 2026 at 9:05 pm`, `Mar 7, 2026 at 9:05 PM`, `2026-03-07T21:05:00+08:00`; field names in any case; missing or blank `merchant` and `name`; `null` values; unknown extra fields (ignored, recorded by name only); a missing `schema_version` or `source` when the rest identifies a Wallet payload. It never guesses: `7/3/2026` (day/month ambiguity), `1.234`, sub-cent amounts, dates without a time, and dates more than 36 hours in the future are rejected.
+
+Every delivery is retained as a Source Artifact, then lands in one of these outcomes:
+
+| Outcome | Cases | Owner sees |
+| --- | --- | --- |
+| Claim | any valid payload above | a Provisional Real-time Claim |
+| Ignored (HTTP 202 `ignored`, logged as `shortcut delivery ignored` with a reason, no Extraction, no Review) | empty body; `{}`, `null` or `[]`; an editor test run with every field blank; a body with `probe`, `ping` or `healthcheck` set and no amount; zero amount; negative amount (a refund, which the statement carries); an amount in a currency other than the account's; exact replays | nothing |
+| Rejected (one Attention Review, no Claim, a plain reason naming the field) | body is not JSON or not an object; `amount`, `date` or card missing or blank; unreadable amount or date; date without a time; date in the future; unsupported `schema_version` or `source`; PayLah payload carrying a card field | "Shortcut needs a fix" with the reason |
+| Rejected, Blocking (setup) | card not linked to an account; PayLah account missing or ambiguous | the setup Review, with a reason |
+
+Extractions are append-only, so a delivery rejected by an older parser keeps its failed row. Replaying stored failures writes ledger Claims, so it is a separate, owner-approved step and never runs on deploy or in a migration:
+
+```bash
+uv run billzebub apple-wallet replay-failed --dry-run   # counts only; writes nothing
+uv run billzebub apple-wallet replay-failed --apply     # after the owner says yes
+```
+
+The dry run prints `examined`, `would_create`, `would_match` (a statement Claim with the same amount within two days exists, so Reconciliation will pair it), `duplicate` (the artifact already has a Claim, or an identical Real-time Claim exists), `would_ignore.<reason>` and `still_rejected.<code>`. Applying is idempotent: replayed artifacts are dismissed, so a second run only re-reports the rest. `apple-wallet reprocess --extraction-id/--artifact-id` still replays named artifacts, for both Wallet and PayLah.
+
+To clear what remains, `uv run billzebub apple-wallet dismiss-rejected --dry-run` (then `--apply`) excludes every pending `shortcut_payload_invalid` Review and hides its failed Extractions. Blocking setup Reviews are left alone.
 
 Legacy `probe-2` Wallet bodies remain valid and must not include `source`:
 
@@ -130,7 +152,7 @@ uv run billzebub account apple-wallet-alias \
   --slug <account-slug> --card-label-file /private/path/wallet-card-label
 ```
 
-Issue an `integration` token with `shortcut:claims:create`, put it only in the Shortcut Authorization header, and send JSON to `/api/v1/ingestions/apple-wallet`. Exact replay bodies share one Source Artifact and one Claim. Unknown Wallet instruments create a Blocking Review and no Claim. Card labels match after NFKC, folding typographic apostrophes to ASCII `'`, collapsing whitespace (including trailing newlines), and casefolding; genuinely different names still fail closed. Invalid Shortcut JSON creates an Attention Review (`shortcut_payload_invalid`) and no Claim.
+Issue an `integration` token with `shortcut:claims:create`, put it only in the Shortcut Authorization header, and send JSON to `/api/v1/ingestions/apple-wallet`. Exact replay bodies share one Source Artifact and one Claim. Unknown Wallet instruments create a Blocking Review and no Claim. Card labels match after NFKC, folding typographic apostrophes to ASCII `'`, collapsing whitespace (including trailing newlines), and casefolding; genuinely different names still fail closed. An unreadable Shortcut payload creates an Attention Review (`shortcut_payload_invalid`) with a reason and no Claim.
 
 Wallet `realtime-1` also accepts `source` aliases `apple-pay`, `apple_pay`, and `Apple Pay`, which normalize to `apple_wallet` before field checks. After deploy, re-ingest stored failed `apple_wallet_shortcut` Extractions by id without changing the Shortcut:
 
