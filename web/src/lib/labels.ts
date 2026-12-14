@@ -24,7 +24,7 @@ export function reviewTitle(condition: string): string {
     return "Wallet card unmapped";
   }
   if (condition === "shortcut_payload_invalid") {
-    return "Shortcut payload rejected";
+    return "Shortcut needs a fix";
   }
   if (condition === "paylah_account_missing") {
     return "PayLah account missing";

@@ -118,15 +118,26 @@ def _ingestion(database: Database, tmp_path: Path) -> AppleWalletIngestion:
     )
 
 
-def _payload_review_context(
-    failure_code: str, *, integration: str = "apple_wallet"
-) -> dict[str, str]:
-    return {
-        "integration": integration,
-        "failure_code": failure_code,
-        "subject": "Shortcut payload rejected",
-        "body": f"Shortcut ingest failed closed ({failure_code}) and created no Claims.",
-    }
+UNMAPPED_CARD_BODY = (
+    "Apple Wallet sent a card that is not linked to a Financial Account yet. "
+    "Map it in Settings, then re-run the payment."
+)
+
+
+def _assert_payload_context(
+    context: dict[str, object],
+    failure_code: str,
+    *,
+    subject: str,
+    integration: str = "apple_wallet",
+) -> None:
+    assert context["integration"] == integration
+    assert context["failure_code"] == failure_code
+    assert context["subject"] == subject
+    assert "Shortcut payload rejected" not in str(context)
+    body = context["body"]
+    assert isinstance(body, str)
+    assert body.endswith("No Claim was created.")
 
 
 @pytest.mark.integration
@@ -208,12 +219,12 @@ def test_apple_wallet_unknown_card_creates_blocking_review_without_claim(
         assert review is not None
         assert review.severity == "blocking"
         assert review.condition_code == "apple_wallet_unmapped_card"
-        assert review.context == {"integration": "apple_wallet"}
+        assert review.context == {"integration": "apple_wallet", "body": UNMAPPED_CARD_BODY}
         assert session.scalar(select(func.count()).select_from(Claim)) == 0
 
 
 @pytest.mark.integration
-def test_apple_wallet_rejects_noncanonical_dollar_amount_without_claim(
+def test_apple_wallet_rejects_sub_cent_amount_without_claim(
     database: Database,
     tmp_path: Path,
 ) -> None:
@@ -227,7 +238,9 @@ def test_apple_wallet_rejects_noncanonical_dollar_amount_without_claim(
         timezone=ZoneInfo("Asia/Singapore"),
     )
 
-    outcome = ingestion.ingest(_body(amount="$12.3"), received_at=datetime.now(UTC), actor_id=None)
+    outcome = ingestion.ingest(
+        _body(amount="$12.345"), received_at=datetime.now(UTC), actor_id=None
+    )
 
     assert outcome.status is AppleWalletCaptureStatus.REVIEW_REQUIRED
     with database.transaction() as session:
@@ -240,7 +253,9 @@ def test_apple_wallet_rejects_noncanonical_dollar_amount_without_claim(
         assert review is not None
         assert review.severity == "attention"
         assert review.condition_code == "shortcut_payload_invalid"
-        assert review.context == _payload_review_context("invalid_amount")
+        _assert_payload_context(
+            review.context, "invalid_amount", subject="Shortcut: amount not readable"
+        )
 
 
 @pytest.mark.integration
@@ -352,7 +367,7 @@ def test_realtime_apple_wallet_unmapped_instrument_creates_blocking_review(
         assert extraction.failure_code == "unmapped_card"
         assert review is not None
         assert review.condition_code == "apple_wallet_unmapped_card"
-        assert review.context == {"integration": "apple_wallet"}
+        assert review.context == {"integration": "apple_wallet", "body": UNMAPPED_CARD_BODY}
         assert session.scalar(select(func.count()).select_from(Claim)) == 0
 
 
@@ -446,7 +461,7 @@ def test_realtime_wallet_distinct_label_stays_unmapped_blocking_review(
         assert review is not None
         assert review.severity == "blocking"
         assert review.condition_code == "apple_wallet_unmapped_card"
-        assert review.context == {"integration": "apple_wallet"}
+        assert review.context == {"integration": "apple_wallet", "body": UNMAPPED_CARD_BODY}
         assert session.scalar(select(func.count()).select_from(Claim)) == 0
 
 
@@ -524,8 +539,11 @@ def test_realtime_paylah_rejects_extra_card_field(
         assert review is not None
         assert review.severity == "attention"
         assert review.condition_code == "shortcut_payload_invalid"
-        assert review.context == _payload_review_context(
-            "invalid_payload_shape", integration="paylah"
+        _assert_payload_context(
+            review.context,
+            "invalid_payload_shape",
+            subject="Shortcut: PayLah payload has a card field",
+            integration="paylah",
         )
 
 
@@ -636,7 +654,8 @@ def test_realtime_paylah_fails_closed_when_paylah_account_is_missing_or_ambiguou
             "paylah_account_missing",
             "paylah_account_ambiguous",
         }
-        assert all(review.context == {"integration": "paylah"} for review in reviews)
+        assert all(review.context["integration"] == "paylah" for review in reviews)
+        assert all("PayLah account" in review.context["body"] for review in reviews)
         assert session.scalar(select(func.count()).select_from(Claim)) == 0
 
 
@@ -658,7 +677,9 @@ def test_malformed_json_fails_closed_with_attention_review(
         assert review is not None
         assert review.severity == "attention"
         assert review.condition_code == "shortcut_payload_invalid"
-        assert review.context == _payload_review_context("invalid_json")
+        _assert_payload_context(
+            review.context, "invalid_json", subject="Shortcut: body is not valid JSON"
+        )
         assert session.scalar(select(func.count()).select_from(Claim)) == 0
 
 
@@ -735,7 +756,7 @@ def test_reprocess_named_failed_apple_pay_extraction_creates_provisional_claim(
         assert claim.financial_account_id == account.id
         assert claim.claim_type == "real_time"
         assert len(accepted) == 1
-        assert accepted[0].parser_version == "2"
+        assert accepted[0].parser_version == "3"
         assert accepted[0].validation_report["source"] == "apple_wallet"
         assert session.scalar(select(func.count()).select_from(Claim)) == 1
         assert session.scalar(select(func.count()).select_from(Extraction)) == 3

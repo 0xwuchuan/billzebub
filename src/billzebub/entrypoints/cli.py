@@ -39,6 +39,7 @@ from billzebub.jobs import JobQueue
 from billzebub.merchant_memory import backfill_merchant_memory, format_memory_backfill
 from billzebub.persistence.database import Database
 from billzebub.persistence.models import AuditActorKind, FinancialAccountKind
+from billzebub.shortcut_rejections import dismiss_rejected
 from billzebub.statement_adapters import configured_statement_adapters
 from billzebub.statement_extraction import StatementAdapterRegistry, StatementExtraction
 from billzebub.statement_reextract import (
@@ -141,6 +142,28 @@ def parser() -> argparse.ArgumentParser:
     )
     reprocess.add_argument("--extraction-id", action="append", default=[], type=UUID)
     reprocess.add_argument("--artifact-id", action="append", default=[], type=UUID)
+    replay = apple_wallet_commands.add_parser(
+        "replay-failed",
+        help="classify (and with --apply, re-ingest) every failed Shortcut artifact",
+    )
+    replay_mode = replay.add_mutually_exclusive_group(required=True)
+    replay_mode.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="print would-create / would-match / duplicate counts; writes nothing",
+    )
+    replay_mode.add_argument(
+        "--apply",
+        action="store_true",
+        help="write Claims for the would-create set (needs the owner's yes)",
+    )
+    dismiss_rejected_parser = apple_wallet_commands.add_parser(
+        "dismiss-rejected",
+        help="exclude every pending shortcut_payload_invalid Review",
+    )
+    dismiss_mode = dismiss_rejected_parser.add_mutually_exclusive_group(required=True)
+    dismiss_mode.add_argument("--dry-run", action="store_true")
+    dismiss_mode.add_argument("--apply", action="store_true")
 
     token = commands.add_parser("token", help="manage scoped integration tokens")
     token_commands = token.add_subparsers(dest="token_command", required=True)
@@ -439,6 +462,52 @@ def main(argv: Sequence[str] | None = None) -> None:
                     "Apple Wallet reprocess failed; inspect local configuration."
                 ) from None
             print(f"Apple Wallet reprocess completed for {processed} Source Artifact(s).")
+            return
+        if (
+            arguments.command == "apple-wallet"
+            and arguments.apple_wallet_command == "replay-failed"
+        ):
+            if settings.apple_wallet_timezone is None:
+                raise SystemExit("Apple Wallet ingestion is not configured.")
+            try:
+                report = AppleWalletIngestion(
+                    database,
+                    ArtifactCapture(
+                        ContentAddressedStore(
+                            settings.artifact_root,
+                            max_bytes=settings.artifact_max_bytes,
+                        ),
+                        database,
+                    ),
+                    FinancialAccountAliases(database),
+                    timezone=ZoneInfo(settings.apple_wallet_timezone),
+                    on_accepted_claim=enqueue_accepted_claim(JobQueue(database)),
+                ).replay_failed(apply=arguments.apply)
+            except (ArtifactStoreError, OSError, ValueError):
+                raise SystemExit(
+                    "Apple Wallet replay failed; inspect local configuration."
+                ) from None
+            print(f"mode={'apply' if report.applied else 'dry-run'}")
+            print(f"examined={report.examined}")
+            print(f"would_create={report.would_create}")
+            print(f"would_match={report.would_match}")
+            print(f"duplicate={report.duplicate}")
+            for reason, count in report.would_ignore.items():
+                print(f"would_ignore.{reason}={count}")
+            for code, count in report.still_rejected.items():
+                print(f"still_rejected.{code}={count}")
+            if report.applied:
+                print(f"created={report.created}")
+                print(f"ignored={report.ignored}")
+            return
+        if (
+            arguments.command == "apple-wallet"
+            and arguments.apple_wallet_command == "dismiss-rejected"
+        ):
+            cleanup = dismiss_rejected(database, apply=arguments.apply)
+            print(f"mode={'apply' if arguments.apply else 'dry-run'}")
+            print(f"pending={cleanup.pending}")
+            print(f"dismissed={cleanup.dismissed}")
             return
         if arguments.command == "token" and arguments.token_command == "issue":
             manager = TokenManager(database)
