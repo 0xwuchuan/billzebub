@@ -157,7 +157,7 @@ def _client(tmp_path: Path, **services: object) -> TestClient:
     app = create_app(
         Settings(artifact_root=tmp_path, development_identity="developer@example.test"),
         FakeDatabase(),
-        **services,  # type: ignore[arg-type]
+        **services,  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
     )
     return TestClient(app, client=("127.0.0.1", 50000))
 

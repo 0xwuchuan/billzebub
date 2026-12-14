@@ -1,6 +1,6 @@
 """An idle worker must not write while captured statements sit in the inbox."""
 
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -24,7 +24,7 @@ _POLLS = 5
 
 
 @contextmanager
-def _db_activity(database: Database) -> Iterator[dict[str, int]]:
+def _db_activity(database: Database) -> Generator[dict[str, int]]:
     stats = {"writes": 0, "commits": 0}
 
     def before_execute(

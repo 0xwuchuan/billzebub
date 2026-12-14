@@ -8,6 +8,7 @@ import pytest
 from monopoly.banks.base import BankBase  # type: ignore[import-untyped]
 from monopoly.banks.dbs.dbs import Dbs  # type: ignore[import-untyped]
 from monopoly.config import StatementConfig  # type: ignore[import-untyped]
+from monopoly.identifiers import IdentifierGroup  # type: ignore[import-untyped]
 
 from billzebub.statement_adapters import configured_statement_adapters
 from billzebub.statement_adapters.dbs import dbs_credit_card_adapter
@@ -15,7 +16,8 @@ from billzebub.statement_extraction import StatementAdapterError
 
 
 def create_dbs_statement(path: Path, *, bank: type[BankBase] = Dbs) -> None:
-    config: StatementConfig = bank.credit
+    # monopoly declares per-product configs such as `credit` on each bank, not on BankBase.
+    config: StatementConfig = bank.credit  # ty: ignore[missing-attribute]
     document = pymupdf.open()  # type: ignore[no-untyped-call]
     page = document.new_page()
     page.insert_text(
@@ -86,7 +88,7 @@ class ChangedDbs(BankBase):  # type: ignore[misc]
     credit = StatementConfig(**Dbs.credit.__dict__)
     credit.header_pattern = re.compile(r"A HEADER THAT DOES NOT EXIST")
     statement_configs: ClassVar[list[StatementConfig]] = [credit]
-    identifiers: ClassVar[list[object]] = []
+    identifiers: ClassVar[list[IdentifierGroup]] = []
 
 
 def test_dbs_adapter_fails_closed_when_the_statement_template_changes(tmp_path: Path) -> None:

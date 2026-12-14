@@ -9,7 +9,7 @@ same warning. ``once_per_scope`` opens a scope in which a logger fitted with
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import wraps
@@ -48,7 +48,7 @@ def once_per_call[**P, R](function: Callable[P, R]) -> Callable[P, R]:
 
 
 @contextmanager
-def once_per_scope() -> Iterator[None]:
+def once_per_scope() -> Generator[None]:
     """Open a scope; a nested scope shares the outer one so repeats stay dropped."""
     if _SEEN.get() is not None:
         yield

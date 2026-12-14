@@ -41,7 +41,7 @@ def _config(**overrides: object) -> RunnerConfig:
         "typesafe_api_key": TYPESAFE_KEY,
     }
     values.update(overrides)
-    return RunnerConfig(**values)  # type: ignore[arg-type]
+    return RunnerConfig(**values)  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
 
 
 def _category() -> Category:

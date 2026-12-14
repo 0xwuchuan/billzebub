@@ -28,10 +28,10 @@ dev = [
   "detect-secrets>=1.5,<2",
   "httpx2>=2.12.0",
   "hypothesis>=6.138,<7",
-  "mypy>=1.15,<2",
   "pytest>=8.3,<9",
   "pytest-cov>=6,<7",
   "ruff>=0.11,<0.12",
+  "ty==1.4.0",
   "typesafe-sdk>=0.7,<1",
 ]
 
@@ -65,10 +65,17 @@ source = ["billzebub", "scripts"]
 show_missing = true
 skip_covered = true
 
-[tool.mypy]
-python_version = "3.12"
-strict = true
-files = ["src", "scripts", "tests"]
+[tool.ty.environment]
+python-version = "3.12"
+
+[tool.ty.src]
+include = ["src", "scripts", "tests"]
+
+[tool.ty.rules]
+# Closest ty equivalents of mypy strict flags that are off by default.
+missing-type-argument = "error"  # mypy disallow_any_generics
+dynamic-function-decorator-return = "error"  # mypy disallow_untyped_decorators
+blanket-ignore-comment = "warn"  # keep suppressions tied to a rule code
 
 [tool.ruff]
 target-version = "py312"
@@ -76,7 +83,9 @@ line-length = 100
 src = ["src", "scripts", "tests"]
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "N", "UP", "B", "A", "C4", "DTZ", "ISC", "PIE", "PT", "RET", "RUF"]
+select = ["E", "F", "I", "N", "UP", "B", "A", "ANN", "C4", "DTZ", "ISC", "PIE", "PT", "RET", "RUF"]
+# ANN401 (no explicit Any) stays off: Any is used deliberately at JSON/library seams.
+ignore = ["ANN401"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**/*.py" = ["S101"]

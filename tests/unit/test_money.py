@@ -15,7 +15,7 @@ def test_money_preserves_decimal_text_and_currency() -> None:
 
 def test_money_rejects_floats_at_the_seam() -> None:
     with pytest.raises(TypeError, match="floating-point"):
-        Money.parse(12.34, "SGD")  # type: ignore[arg-type]
+        Money.parse(12.34, "SGD")  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
 
 
 @pytest.mark.parametrize("amount", ["NaN", "Infinity", "-Infinity"])
