@@ -232,3 +232,9 @@ class TokenManager:
         if len(parts) != 4 or parts[0:2] != ["bzb", "v1"] or len(parts[2]) != 12:
             raise TokenAuthenticationError("invalid bearer token")
         return parts[2]
+
+
+if __name__ == "__main__":
+    from billzebub.api_tokens_cli import main
+
+    raise SystemExit(main())
