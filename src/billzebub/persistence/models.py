@@ -629,6 +629,7 @@ class CorrectionEvent(Base):
         unique=True,
     )
     reason: Mapped[str] = mapped_column(Text, nullable=False)
+    source: Mapped[str | None] = mapped_column(String(20))
     actor_id: Mapped[UUID | None] = mapped_column(
         PostgresUUID(as_uuid=True), ForeignKey("audit_actor.id", ondelete="RESTRICT")
     )
@@ -638,6 +639,7 @@ class CorrectionEvent(Base):
 
     __table_args__ = (
         CheckConstraint("length(btrim(reason)) > 0", name="reason_present"),
+        CheckConstraint("source IS NULL OR source IN ('smoke')", name="source_known"),
         Index(
             "ix_correction_event_transaction_created",
             "transaction_id",

@@ -50,6 +50,7 @@ SOURCE_JEV = "jev"
 JEV_MEMORY_MIN_CONFIDENCE = Decimal("0.9")
 _UNCATEGORIZED = "Uncategorized"
 _SPENDING_KINDS = ("expense", "cash_withdrawal")
+SMOKE_SOURCE = "smoke"
 _CHUNK = 2000
 
 
@@ -525,6 +526,8 @@ def _event_chain_source(
     `decided` is False when no Correction moved it there, so the confirmed Claim decides.
     """
     for event in events:
+        if event.source == SMOKE_SOURCE:
+            continue
         if primary.get(event.replacement_version_id) != category_id:
             continue
         if primary.get(event.prior_version_id) == category_id:

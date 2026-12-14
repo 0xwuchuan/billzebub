@@ -53,13 +53,20 @@ def test_server_time_ms_reads_the_app_entry(header: str | None, expected: float 
 class _FakeServer(Smoke):
     """In-memory stand-in for the categorize routes."""
 
-    def __init__(self, *, fail_on_put: int | None = None, slow_ms: float = 20.0) -> None:
+    def __init__(
+        self,
+        *,
+        fail_on_put: int | None = None,
+        slow_ms: float = 20.0,
+        honors_marker: bool = True,
+    ) -> None:
         super().__init__("http://fake", "t")
         self.category = "cat-original"
         self.version = 1
-        self.puts: list[str] = []
+        self.puts: list[tuple[str, bool]] = []
         self.fail_on_put = fail_on_put
         self.slow_ms = slow_ms
+        self.honors_marker = honors_marker
 
     def request(
         self,
@@ -71,34 +78,27 @@ class _FakeServer(Smoke):
         bearer: bool = True,
     ) -> tuple[int, Any, Any]:
         etag = f'"transaction:tx:v{self.version}"'
-        if path == "/api/v1/categories":
-            items = [
-                {"id": "cat-original", "name": "Groceries", "active": True},
-                {"id": "cat-none", "name": "Uncategorized", "active": True},
-                {"id": "cat-other", "name": "Dining", "active": True},
-            ]
-            return 200, {"items": items}, {}
+        body = {"id": "tx", "category_splits": [{"id": self.category, "name": "Groceries"}]}
         if path == "/api/v1/transactions":
-            item = {
-                "id": "tx",
-                "kind": "expense",
-                "reviews": [],
-                "category_splits": [{"id": self.category, "name": "Groceries"}],
-            }
+            item = {**body, "kind": "expense", "reviews": []}
             return 200, {"items": [item]}, {}
         if method == "GET":
-            return 200, {}, {"ETag": etag}
+            return 200, body, {"ETag": etag}
         assert headers is not None
         assert headers["If-Match"] == etag
         assert payload is not None
-        self.puts.append(payload["category_id"])
+        marked = headers.get("X-Billzebub-Smoke") == "1"
+        self.puts.append((payload["category_id"], marked))
         if self.fail_on_put == len(self.puts):
             return 500, None, {}
-        self.category = payload["category_id"]
+        if not (marked and self.honors_marker) or payload["category_id"] == self.category:
+            self.category = payload["category_id"]
+        else:
+            return 400, None, {}
         self.version += 1
         return (
             200,
-            {"id": "tx", "category_splits": []},
+            {"id": "tx", "category_splits": [{"id": self.category, "name": "x"}]},
             {
                 "ETag": f'"transaction:tx:v{self.version}"',
                 "Server-Timing": f"app;dur={self.slow_ms}",
@@ -106,7 +106,7 @@ class _FakeServer(Smoke):
         )
 
 
-def test_categorize_latency_alternates_and_ends_on_the_original_category(
+def test_categorize_latency_marks_every_sample_and_keeps_the_category(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     smoke = _FakeServer()
@@ -114,20 +114,36 @@ def test_categorize_latency_alternates_and_ends_on_the_original_category(
     smoke.categorize_latency()
 
     assert smoke.category == "cat-original"
-    assert smoke.puts == ["cat-other", "cat-original"] * (e2e_smoke.CATEGORIZE_SAMPLES // 2)
+    assert smoke.puts == [("cat-original", True)] * e2e_smoke.CATEGORIZE_SAMPLES
     output = capsys.readouterr().out
     assert "categorize server time: p50=20.0ms p95=20.0ms" in output
     assert "round trip" in output
 
 
-def test_categorize_latency_restores_the_original_when_a_sample_fails() -> None:
+def test_categorize_latency_stops_on_a_failed_sample() -> None:
     smoke = _FakeServer(fail_on_put=2)
 
     with pytest.raises(AssertionError, match="categorize HTTP 500"):
         smoke.categorize_latency()
 
     assert smoke.category == "cat-original"
-    assert smoke.puts == ["cat-other", "cat-original", "cat-original"]
+    assert len(smoke.puts) == 2
+
+
+def test_categorize_latency_fails_when_the_server_rejects_the_marker() -> None:
+    smoke = _FakeServer()
+    smoke.honors_marker = True
+    original = smoke.request
+
+    def rejecting(method: str, path: str, **kwargs: Any) -> tuple[int, Any, Any]:
+        if method == "PUT":
+            return 403, None, {}
+        return original(method, path, **kwargs)
+
+    smoke.request = rejecting  # type: ignore[method-assign]
+
+    with pytest.raises(AssertionError, match="categorize HTTP 403"):
+        smoke.categorize_latency()
 
 
 def test_categorize_latency_fails_when_server_time_exceeds_the_budget() -> None:

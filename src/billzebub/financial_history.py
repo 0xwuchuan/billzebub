@@ -89,6 +89,7 @@ class Correction:
     counterparty: str | None = None
     category_splits: tuple[CategoryAllocation, ...] | None = None
     actor_id: UUID | None = None
+    source: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -379,6 +380,7 @@ class FinancialHistory:
                 prior_version_id=prior.id,
                 replacement_version_id=replacement.id,
                 reason=command.reason.strip(),
+                source=command.source,
                 actor_id=command.actor_id,
             )
         )
