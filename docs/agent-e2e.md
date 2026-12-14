@@ -15,7 +15,25 @@ sudo install -d -m 700 -o 10001 -g 10001 /volume1/docker/billzebub/artifacts/api
 docker compose -f compose.nas.yaml exec api python -m billzebub.tokens create \
   --user OWNER_TAILSCALE_LOGIN --name agent-e2e --scopes read,write \
   --expires-days 7 --out /var/lib/billzebub/artifacts/api-tokens/agent-e2e.token
+```
 
+To mint straight into a file on the box without the token touching `artifacts/`
+on the NAS, use `--out -`. Stdout then carries only the raw token plus a newline;
+metadata (id, prefix, expiry) goes to stderr. The command refuses with exit 2 if
+stdout is a terminal. Run compose with `exec -T` so no TTY is allocated and the
+stream is not altered:
+
+```sh
+ssh RAFKI_SSH_TARGET 'cd /path/to/billzebub && umask 077 && docker compose -f compose.nas.yaml exec -T api \
+  python -m billzebub.tokens create --user OWNER_TAILSCALE_LOGIN --name agent-e2e \
+  --scopes read,write --expires-days 14 --out -' > /private/path/agent-e2e.token
+chmod 600 /private/path/agent-e2e.token
+```
+
+Check stderr for the token id; keep the saved file mode `0600`. Then list and
+revoke as below:
+
+```sh
 docker compose -f compose.nas.yaml exec api python -m billzebub.tokens list
 docker compose -f compose.nas.yaml exec api python -m billzebub.tokens list --all
 docker compose -f compose.nas.yaml exec api python -m billzebub.tokens revoke TOKEN_UUID
@@ -82,3 +100,7 @@ Raw tokens are never cookie credentials. Only an opaque `bzb_token_session`
 cookie authenticates a token session; an invalid one fails closed even alongside
 valid Tailscale headers. Unrelated cookies do not authenticate anyone; an otherwise
 valid Tailscale request retains its existing human identity path.
+
+Under token auth (bearer or token-session), review cards show less detail:
+review `context` and imports `validation_report` come back as `{}`. This is
+expected; it keeps raw statement descriptions away from agents.
