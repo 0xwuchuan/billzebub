@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from enum import StrEnum
 from typing import TYPE_CHECKING
 from uuid import UUID
 
@@ -18,10 +19,12 @@ from billzebub.financial_history import (
 )
 from billzebub.merchant_memory import (
     clear_exclusion,
+    enqueue_memory_refresh,
     refresh_merchant_memory,
 )
 from billzebub.money import Money
 from billzebub.persistence.models import Category
+from billzebub.recurrings import normalize_counterparty
 
 if TYPE_CHECKING:
     from billzebub.persistence.database import Database
@@ -31,6 +34,17 @@ class OwnerTransactionActionError(ValueError):
     """An owner action would violate the current Transaction's invariants."""
 
 
+class MemoryRefresh(StrEnum):
+    """When to recompute the merchant rule a categorization may change."""
+
+    INLINE = "inline"
+    """In this transaction. Right for the worker, which has nothing to keep responsive."""
+    DEFER = "defer"
+    """Queue a durable worker job in this transaction. Right for any HTTP request."""
+    SKIP = "skip"
+    """The caller refreshes or queues each distinct merchant itself, once."""
+
+
 @dataclass(frozen=True, slots=True)
 class OwnerCategorizationCommand:
     transaction_id: UUID
@@ -38,6 +52,7 @@ class OwnerCategorizationCommand:
     category_id: UUID
     actor_id: UUID
     reason: str = "owner_categorization"
+    memory_refresh: MemoryRefresh = MemoryRefresh.INLINE
 
 
 class OwnerTransactionActions:
@@ -56,6 +71,7 @@ class OwnerTransactionActions:
         session: Session,
         command: OwnerCategorizationCommand,
     ) -> TransactionSnapshot:
+        """Categorize inside the caller's transaction."""
         snapshot = self._history.current_in_session(session, command.transaction_id)
         if snapshot.version != command.expected_version:
             raise OwnerTransactionActionError("Transaction version is stale")
@@ -86,7 +102,10 @@ class OwnerTransactionActions:
             raise OwnerTransactionActionError(str(error)) from error
         if command.reason == "owner_categorization":
             clear_exclusion(session, command.transaction_id)
-        refresh_merchant_memory(session, updated.counterparty)
+        if command.memory_refresh is MemoryRefresh.INLINE:
+            refresh_merchant_memory(session, updated.counterparty)
+        elif command.memory_refresh is MemoryRefresh.DEFER:
+            enqueue_memory_refresh(session, normalize_counterparty(updated.counterparty))
         return updated
 
     @staticmethod

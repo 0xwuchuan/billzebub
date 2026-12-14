@@ -18,16 +18,22 @@ from billzebub.identity import OwnerIdentity
 from billzebub.jev import JevCategory, JevSubject, Proposal
 from billzebub.jev_categorizer import JevCategorizer
 from billzebub.jev_eval import eval_threshold_report
-from billzebub.merchant_memory import backfill_merchant_memory
+from billzebub.merchant_memory import (
+    REFRESH_MERCHANT_MEMORY_JOB,
+    backfill_merchant_memory,
+    run_memory_refresh_job,
+)
 from billzebub.money import Money
 from billzebub.owner_actors import OwnerActors
 from billzebub.owner_transaction_actions import OwnerCategorizationCommand, OwnerTransactionActions
 from billzebub.persistence.database import Database
 from billzebub.persistence.models import (
     CorrectionEvent,
+    DurableJob,
     Extraction,
     FinancialAccount,
     JevCategorizationAttempt,
+    JobStatus,
     MerchantCategoryMemory,
     MerchantMemoryExclusion,
     SourceArtifact,
@@ -178,6 +184,17 @@ def _rule(database: Database, key: str) -> MerchantCategoryMemory | None:
         return session.scalar(
             select(MerchantCategoryMemory).where(MerchantCategoryMemory.normalized_key == key)
         )
+
+
+def _queued_refresh_keys(database: Database) -> list[str]:
+    with database.transaction() as session:
+        payloads = session.scalars(
+            select(DurableJob.payload).where(
+                DurableJob.kind == REFRESH_MERCHANT_MEMORY_JOB,
+                DurableJob.status == JobStatus.QUEUED,
+            )
+        ).all()
+    return sorted(str(payload["normalized_key"]) for payload in payloads)
 
 
 def _attempt_count(database: Database, transaction_id: UUID) -> int:
@@ -393,6 +410,10 @@ def test_merchant_group_apply_excludes_writes_memory_and_undoes(
                 "exclude_transaction_ids": [str(excluded)],
             },
         )
+        queued = _queued_refresh_keys(database)
+        assert queued == ["spotify"]
+        assert client.get("/api/v1/merchant-memory").json()["items"] == []
+        run_memory_refresh_job(database, {"normalized_key": "spotify"})
         rules = client.get("/api/v1/merchant-memory")
 
     assert listed.status_code == 200
@@ -401,8 +422,9 @@ def test_merchant_group_apply_excludes_writes_memory_and_undoes(
     assert applied.status_code == 200
     applied_ids = {item["transaction_id"] for item in applied.json()["applied"]}
     assert applied_ids == {str(first), str(second)}
-    assert applied.json()["memory"]["source"] == "owner"
-    assert applied.json()["memory"]["category_id"] == str(groceries.id)
+    assert applied.json()["memory"] is None
+    assert rules.json()["items"][0]["source"] == "owner"
+    assert rules.json()["items"][0]["category_id"] == str(groceries.id)
     excluded_now = FinancialHistory(database).get(excluded)
     assert excluded_now.category_splits[0].category_name == "Uncategorized"
     assert rules.json()["items"][0]["normalized_key"] == "spotify"
@@ -436,6 +458,8 @@ def test_merchant_group_apply_excludes_writes_memory_and_undoes(
         )
 
     assert undone.status_code == 200
+    assert _queued_refresh_keys(database) == ["spotify"]
     assert set(undone.json()["restored_transaction_ids"]) == {str(first), str(second)}
     assert FinancialHistory(database).get(first).category_splits[0].category_name == "Uncategorized"
+    run_memory_refresh_job(database, {"normalized_key": "spotify"})
     assert _rule(database, "spotify") is None

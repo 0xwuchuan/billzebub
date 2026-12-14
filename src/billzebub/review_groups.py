@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import and_, select
 from sqlalchemy.orm import Session
 
 from billzebub.financial_history import (
@@ -20,19 +20,26 @@ from billzebub.financial_history import (
 )
 from billzebub.merchant_memory import (
     MemoryRule,
+    cancel_queued_refreshes,
     clear_exclusions,
+    enqueue_memory_refresh,
     forget_normalized_key,
     list_memory_rules,
-    refresh_normalized_key,
     remember_exclusion,
 )
 from billzebub.money import Money
 from billzebub.owner_transaction_actions import (
+    MemoryRefresh,
     OwnerCategorizationCommand,
     OwnerTransactionActionError,
     OwnerTransactionActions,
 )
-from billzebub.persistence.models import Category, PendingReview
+from billzebub.persistence.models import (
+    Category,
+    FinancialTransaction,
+    PendingReview,
+    TransactionVersion,
+)
 from billzebub.recurrings import normalize_counterparty
 from billzebub.reviews import PendingReviewStatus
 
@@ -162,6 +169,7 @@ class MerchantReviewGroups:
                             category_id=category.id,
                             actor_id=actor_id,
                             reason="owner_categorization",
+                            memory_refresh=MemoryRefresh.SKIP,
                         ),
                     )
                     applied.append((updated.id, updated.version))
@@ -170,17 +178,17 @@ class MerchantReviewGroups:
             if remember:
                 for transaction_id in excluded:
                     remember_exclusion(session, transaction_id, key)
-                rule = refresh_normalized_key(session, key)
+                enqueue_memory_refresh(session, key)
             else:
                 forget_normalized_key(session, key)
-                rule = None
+                cancel_queued_refreshes(session, key)
             return AppliedMerchantGroup(
                 normalized_key=key,
                 label=group.label,
                 category_id=category.id,
                 applied=tuple(applied),
                 excluded_transaction_ids=excluded,
-                memory=rule,
+                memory=None,
                 undo_etag=group_etag(key, applied, prefix="merchant-undo"),
             )
 
@@ -236,40 +244,34 @@ class MerchantReviewGroups:
             except FinancialHistoryError as error:
                 raise ReviewGroupError(str(error), code="invalid") from error
             clear_exclusions(session, set(excluded_transaction_ids))
-            rule = refresh_normalized_key(session, key)
+            enqueue_memory_refresh(session, key)
             return UndoneMerchantGroup(
                 normalized_key=key,
                 restored_transaction_ids=tuple(restored),
-                memory=rule,
+                memory=None,
             )
 
     def _list_groups(self, session: Session) -> tuple[MerchantGroup, ...]:
         grouped: dict[str, list[GroupMember]] = defaultdict(list)
         labels: dict[str, list[str]] = defaultdict(list)
-        for review in self._pending_reviews(session):
-            try:
-                snapshot = self._history.current_in_session(session, review.subject_id)
-            except FinancialHistoryError:
-                continue
-            if snapshot.kind not in _SPENDING_KINDS:
-                continue
-            key = normalize_counterparty(snapshot.counterparty)
+        for review_id, transaction_id, version in self._pending_members(session):
+            key = normalize_counterparty(version.counterparty)
             if not key:
                 continue
-            amount = snapshot.posted_amount
+            amount = Money(version.posted_amount, version.posted_currency)
             grouped[key].append(
                 GroupMember(
-                    transaction_id=snapshot.id,
-                    review_id=review.id,
-                    version=snapshot.version,
-                    counterparty=snapshot.counterparty,
+                    transaction_id=transaction_id,
+                    review_id=review_id,
+                    version=version.version,
+                    counterparty=version.counterparty,
                     amount=format(amount.amount, "f"),
                     currency=amount.currency,
-                    effective_date=snapshot.effective_date.isoformat(),
-                    kind=snapshot.kind.value,
+                    effective_date=version.effective_date.isoformat(),
+                    kind=version.kind,
                 )
             )
-            labels[key].append(snapshot.counterparty)
+            labels[key].append(version.counterparty)
         groups = [
             MerchantGroup(
                 normalized_key=key,
@@ -300,17 +302,34 @@ class MerchantReviewGroups:
         return None
 
     @staticmethod
-    def _pending_reviews(session: Session) -> tuple[PendingReview, ...]:
+    def _pending_members(
+        session: Session,
+    ) -> tuple[tuple[UUID, UUID, TransactionVersion], ...]:
+        """Pending categorization Reviews with their Transaction's current version.
+
+        One joined read replaces a locked per-Transaction lookup; `apply` locks and
+        version-checks only the Transactions it changes.
+        """
+        rows = session.execute(
+            select(PendingReview.id, FinancialTransaction.id, TransactionVersion)
+            .join(FinancialTransaction, FinancialTransaction.id == PendingReview.subject_id)
+            .join(
+                TransactionVersion,
+                and_(
+                    TransactionVersion.transaction_id == FinancialTransaction.id,
+                    TransactionVersion.version == FinancialTransaction.current_version,
+                ),
+            )
+            .where(
+                PendingReview.subject_type == "transaction",
+                PendingReview.condition_code == "categorization_needed",
+                PendingReview.status == PendingReviewStatus.PENDING.value,
+                TransactionVersion.kind.in_([kind.value for kind in _SPENDING_KINDS]),
+            )
+            .order_by(PendingReview.created_at, PendingReview.id)
+        ).all()
         return tuple(
-            session.scalars(
-                select(PendingReview)
-                .where(
-                    PendingReview.subject_type == "transaction",
-                    PendingReview.condition_code == "categorization_needed",
-                    PendingReview.status == PendingReviewStatus.PENDING.value,
-                )
-                .order_by(PendingReview.created_at, PendingReview.id)
-            ).all()
+            (review_id, transaction_id, version) for review_id, transaction_id, version in rows
         )
 
 

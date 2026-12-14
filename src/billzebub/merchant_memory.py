@@ -9,13 +9,14 @@ leaves no row so the worker still calls Jev.
 from __future__ import annotations
 
 from collections import defaultdict
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 from uuid import UUID
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 from uuid6 import uuid7
@@ -28,8 +29,10 @@ from billzebub.persistence.models import (
     Claim,
     ClaimCategory,
     CorrectionEvent,
+    DurableJob,
     FinancialTransaction,
     JevCategorizationAttempt,
+    JobStatus,
     MerchantCategoryMemory,
     MerchantMemoryExclusion,
     TransactionClaim,
@@ -47,6 +50,10 @@ SOURCE_JEV = "jev"
 JEV_MEMORY_MIN_CONFIDENCE = Decimal("0.9")
 _UNCATEGORIZED = "Uncategorized"
 _SPENDING_KINDS = ("expense", "cash_withdrawal")
+_CHUNK = 2000
+
+
+REFRESH_MERCHANT_MEMORY_JOB = "refresh_merchant_memory"
 
 
 class MerchantMemoryError(ValueError):
@@ -106,6 +113,56 @@ def refresh_merchant_memory(session: Session, counterparty: str) -> MemoryRule |
     """Recompute the rule for one counterparty from current owner and Jev evidence."""
     key = normalize_counterparty(counterparty)
     return refresh_normalized_key(session, key)
+
+
+def enqueue_memory_refresh(session: Session, normalized_key: str) -> None:
+    """Queue a rule recompute in the caller's transaction (a transactional outbox).
+
+    The job commits or rolls back with the categorization that made it necessary,
+    so the worker never recomputes before the evidence is visible and a crash
+    cannot lose the refresh. Duplicates for one key are coalesced when the job
+    runs, not here: deduplicating against a job that is already leased would drop
+    a refresh whose evidence that job never saw.
+    """
+    key = normalized_key.strip()
+    if not key:
+        return
+    session.add(
+        DurableJob(
+            id=uuid7(),
+            kind=REFRESH_MERCHANT_MEMORY_JOB,
+            payload={"normalized_key": key},
+        )
+    )
+
+
+def cancel_queued_refreshes(session: Session, normalized_key: str) -> int:
+    """Complete queued refreshes for a key; the caller is about to recompute it."""
+    now = datetime.now(UTC)
+    result = session.execute(
+        update(DurableJob)
+        .where(
+            DurableJob.kind == REFRESH_MERCHANT_MEMORY_JOB,
+            DurableJob.status == JobStatus.QUEUED,
+            DurableJob.payload["normalized_key"].as_string() == normalized_key,
+        )
+        .values(status=JobStatus.SUCCEEDED, updated_at=now, completed_at=now)
+    )
+    return int(getattr(result, "rowcount", 0) or 0)
+
+
+def run_memory_refresh_job(database: Database, payload: dict[str, object]) -> None:
+    """Worker handler: recompute one merchant rule from committed evidence.
+
+    Queued duplicates are completed first. Each was committed before this
+    statement, so the recompute below already sees its categorization.
+    """
+    key = payload.get("normalized_key")
+    if not isinstance(key, str) or not key.strip():
+        raise MerchantMemoryError("refresh job has no normalized_key")
+    with database.transaction() as session:
+        cancel_queued_refreshes(session, key.strip())
+        refresh_normalized_key(session, key.strip())
 
 
 def forget_normalized_key(session: Session, normalized_key: str) -> bool:
@@ -309,9 +366,7 @@ def _desired_for_keys(
 ) -> dict[str, tuple[UUID, str]]:
     owner: dict[str, set[UUID]] = defaultdict(set)
     jev: dict[str, set[UUID]] = defaultdict(set)
-    for key, category_id, source in _evidence(session):
-        if only is not None and key not in only:
-            continue
+    for key, category_id, source in _evidence(session, only):
         if source == SOURCE_OWNER:
             owner[key].add(category_id)
         elif source == SOURCE_JEV:
@@ -340,169 +395,260 @@ def _desired_for_keys(
     return desired
 
 
-def _evidence(session: Session) -> list[tuple[str, UUID, str]]:
+def _evidence(
+    session: Session,
+    only: frozenset[str] | None,
+) -> list[tuple[str, UUID, str]]:
+    """Collect (key, Category, source) evidence, restricted to `only` keys when given.
+
+    Counterparties are normalized before any per-Transaction lookup, so refreshing
+    one merchant never loads evidence for the others.
+    """
     found: list[tuple[str, UUID, str]] = []
-    for transaction_id, counterparty, category_id in _current_spending(session):
-        key = normalize_counterparty(counterparty)
-        if not key or category_id is None:
-            continue
-        source = _transaction_source(session, transaction_id, category_id)
-        if source is None:
-            continue
-        found.append((key, category_id, source))
-    for counterparty, category_id in _claim_only_jev(session):
-        key = normalize_counterparty(counterparty)
-        if not key:
-            continue
+    spending = _current_spending(session, only)
+    sources = _transaction_sources(session, spending)
+    for transaction_id, key, category_id in spending:
+        source = sources.get(transaction_id)
+        if source is not None:
+            found.append((key, category_id, source))
+    for key, category_id in _claim_only_jev(session, only):
         found.append((key, category_id, SOURCE_JEV))
     return found
 
 
-def _current_spending(session: Session) -> list[tuple[UUID, str, UUID | None]]:
-    rows = session.execute(
-        select(
-            FinancialTransaction.id,
-            TransactionVersion.counterparty,
-            Category.id,
-            Category.name,
-            Category.parent_id,
-        )
+def _chunks[T](items: Sequence[T], size: int = _CHUNK) -> Iterator[Sequence[T]]:
+    for start in range(0, len(items), size):
+        yield items[start : start + size]
+
+
+def _current_spending(
+    session: Session,
+    only: frozenset[str] | None,
+) -> list[tuple[UUID, str, UUID]]:
+    """Current spending Transactions with exactly one usable Category: (id, key, Category)."""
+    candidates = session.execute(
+        select(FinancialTransaction.id, TransactionVersion.id, TransactionVersion.counterparty)
         .join(
             TransactionVersion,
             (TransactionVersion.transaction_id == FinancialTransaction.id)
             & (TransactionVersion.version == FinancialTransaction.current_version),
         )
-        .join(CategorySplit, CategorySplit.transaction_version_id == TransactionVersion.id)
-        .join(Category, Category.id == CategorySplit.category_id)
         .where(TransactionVersion.kind.in_(_SPENDING_KINDS))
     ).all()
-    grouped: dict[UUID, list[tuple[str, UUID, str, UUID | None]]] = defaultdict(list)
-    for transaction_id, counterparty, category_id, name, parent_id in rows:
-        grouped[transaction_id].append((counterparty, category_id, name, parent_id))
-    loaded: list[tuple[UUID, str, UUID | None]] = []
-    for transaction_id, splits in grouped.items():
-        usable = [
-            (counterparty, category_id)
-            for counterparty, category_id, name, parent_id in splits
-            if not (parent_id is None and name == _UNCATEGORIZED)
-        ]
-        if len(usable) != 1:
+    matched: dict[UUID, tuple[UUID, str]] = {}
+    for transaction_id, version_id, counterparty in candidates:
+        key = normalize_counterparty(counterparty)
+        if not key or (only is not None and key not in only):
             continue
-        counterparty, category_id = usable[0]
-        loaded.append((transaction_id, counterparty, category_id))
+        matched[version_id] = (transaction_id, key)
+    usable: dict[UUID, list[UUID]] = defaultdict(list)
+    for version_ids in _chunks(list(matched)):
+        rows = session.execute(
+            select(
+                CategorySplit.transaction_version_id, Category.id, Category.name, Category.parent_id
+            )
+            .join(Category, Category.id == CategorySplit.category_id)
+            .where(CategorySplit.transaction_version_id.in_(version_ids))
+        ).all()
+        for version_id, category_id, name, parent_id in rows:
+            if not (parent_id is None and name == _UNCATEGORIZED):
+                usable[version_id].append(category_id)
+    loaded: list[tuple[UUID, str, UUID]] = []
+    for version_id, (transaction_id, key) in matched.items():
+        categories = usable.get(version_id, [])
+        if len(categories) == 1:
+            loaded.append((transaction_id, key, categories[0]))
     return loaded
 
 
-def _transaction_source(session: Session, transaction_id: UUID, category_id: UUID) -> str | None:
-    events = session.scalars(
-        select(CorrectionEvent)
-        .where(CorrectionEvent.transaction_id == transaction_id)
-        .order_by(CorrectionEvent.created_at.desc(), CorrectionEvent.id.desc())
-    ).all()
-    for event in events:
-        replacement = _primary_category(session, event.replacement_version_id)
-        if replacement != category_id:
-            continue
-        prior = _primary_category(session, event.prior_version_id)
-        if prior == category_id:
-            continue
-        return _event_source(session, event, category_id)
-    return _confirmed_claim_source(session, transaction_id, category_id)
-
-
-def _event_source(session: Session, event: CorrectionEvent, category_id: UUID) -> str | None:
-    if event.reason in {MEMORY_REASON, UNDO_REASON}:
-        return None
-    actor = session.get(AuditActor, event.actor_id) if event.actor_id is not None else None
-    if actor is not None and _is_owner(actor):
-        return SOURCE_OWNER
-    if event.reason == "jev_categorization" and _jev_applied(
-        session,
-        category_id=category_id,
-        transaction_id=event.transaction_id,
-    ):
-        return SOURCE_JEV
-    return None
-
-
-def _is_owner(actor: AuditActor) -> bool:
-    return actor.kind == AuditActorKind.OWNER
-
-
-def _confirmed_claim_source(
+def _transaction_sources(
     session: Session,
-    transaction_id: UUID,
-    category_id: UUID,
-) -> str | None:
-    claim_id = session.scalar(
-        select(TransactionClaim.claim_id).where(
-            TransactionClaim.transaction_id == transaction_id,
-            TransactionClaim.role == "real_time",
+    spending: Sequence[tuple[UUID, str, UUID]],
+) -> dict[UUID, str]:
+    """Resolve the evidence source for each Transaction with a fixed number of queries."""
+    transaction_ids = [transaction_id for transaction_id, _key, _category in spending]
+    events: dict[UUID, list[CorrectionEvent]] = defaultdict(list)
+    for ids in _chunks(transaction_ids):
+        for event in session.scalars(
+            select(CorrectionEvent)
+            .where(CorrectionEvent.transaction_id.in_(ids))
+            .order_by(CorrectionEvent.created_at.desc(), CorrectionEvent.id.desc())
+        ):
+            events[event.transaction_id].append(event)
+    all_events = [event for per_transaction in events.values() for event in per_transaction]
+    primary = _primary_categories(
+        session,
+        {event.replacement_version_id for event in all_events}
+        | {event.prior_version_id for event in all_events},
+    )
+    owner_actors = _owner_actor_ids(
+        session,
+        {event.actor_id for event in all_events if event.actor_id is not None},
+    )
+    jev_applied_transactions = _jev_applied_pairs(session, "transaction_id", transaction_ids)
+    claim_ids = _real_time_claim_ids(session, transaction_ids)
+    stored_claim_categories = _claim_categories(session, list(claim_ids.values()))
+    jev_applied_claims = _jev_applied_pairs(session, "claim_id", list(claim_ids.values()))
+
+    sources: dict[UUID, str] = {}
+    for transaction_id, _key, category_id in spending:
+        decided, source = _event_chain_source(
+            events.get(transaction_id, ()),
+            category_id,
+            primary=primary,
+            owner_actors=owner_actors,
+            jev_applied=jev_applied_transactions,
         )
-    )
-    if claim_id is None:
-        return None
-    stored = session.scalar(
-        select(ClaimCategory.category_id).where(ClaimCategory.claim_id == claim_id)
-    )
-    if stored != category_id:
-        return None
-    if _jev_applied(session, category_id=category_id, claim_id=claim_id):
-        return SOURCE_JEV
-    return None
+        if not decided:
+            claim_id = claim_ids.get(transaction_id)
+            if (
+                claim_id is not None
+                and stored_claim_categories.get(claim_id) == category_id
+                and (claim_id, category_id) in jev_applied_claims
+            ):
+                source = SOURCE_JEV
+        if source is not None:
+            sources[transaction_id] = source
+    return sources
 
 
-def _claim_only_jev(session: Session) -> list[tuple[str, UUID]]:
+def _event_chain_source(
+    events: Sequence[CorrectionEvent],
+    category_id: UUID,
+    *,
+    primary: dict[UUID, UUID | None],
+    owner_actors: set[UUID],
+    jev_applied: set[tuple[UUID, UUID]],
+) -> tuple[bool, str | None]:
+    """Newest Correction that moved the Transaction into the Category decides the source.
+
+    `decided` is False when no Correction moved it there, so the confirmed Claim decides.
+    """
+    for event in events:
+        if primary.get(event.replacement_version_id) != category_id:
+            continue
+        if primary.get(event.prior_version_id) == category_id:
+            continue
+        if event.reason in {MEMORY_REASON, UNDO_REASON}:
+            return True, None
+        if event.actor_id is not None and event.actor_id in owner_actors:
+            return True, SOURCE_OWNER
+        if (
+            event.reason == "jev_categorization"
+            and (event.transaction_id, category_id) in jev_applied
+        ):
+            return True, SOURCE_JEV
+        return True, None
+    return False, None
+
+
+def _owner_actor_ids(session: Session, actor_ids: set[UUID]) -> set[UUID]:
+    found: set[UUID] = set()
+    for ids in _chunks(list(actor_ids)):
+        found.update(
+            session.scalars(
+                select(AuditActor.id).where(
+                    AuditActor.id.in_(ids),
+                    AuditActor.kind == AuditActorKind.OWNER,
+                )
+            )
+        )
+    return found
+
+
+def _real_time_claim_ids(session: Session, transaction_ids: Sequence[UUID]) -> dict[UUID, UUID]:
+    found: dict[UUID, UUID] = {}
+    for ids in _chunks(transaction_ids):
+        for transaction_id, claim_id in session.execute(
+            select(TransactionClaim.transaction_id, TransactionClaim.claim_id).where(
+                TransactionClaim.transaction_id.in_(ids),
+                TransactionClaim.role == "real_time",
+            )
+        ):
+            found.setdefault(transaction_id, claim_id)
+    return found
+
+
+def _claim_categories(session: Session, claim_ids: Sequence[UUID]) -> dict[UUID, UUID]:
+    found: dict[UUID, UUID] = {}
+    for ids in _chunks(claim_ids):
+        for claim_id, category_id in session.execute(
+            select(ClaimCategory.claim_id, ClaimCategory.category_id).where(
+                ClaimCategory.claim_id.in_(ids)
+            )
+        ):
+            found.setdefault(claim_id, category_id)
+    return found
+
+
+def _jev_applied_pairs(
+    session: Session,
+    subject: Literal["transaction_id", "claim_id"],
+    subject_ids: Sequence[UUID],
+) -> set[tuple[UUID, UUID]]:
+    """(subject, Category) pairs where Jev applied that Category confidently."""
+    column = (
+        JevCategorizationAttempt.transaction_id
+        if subject == "transaction_id"
+        else JevCategorizationAttempt.claim_id
+    )
+    found: set[tuple[UUID, UUID]] = set()
+    for ids in _chunks(subject_ids):
+        for subject_id, category_id in session.execute(
+            select(column, JevCategorizationAttempt.category_id)
+            .where(
+                column.in_(ids),
+                JevCategorizationAttempt.action == "apply",
+                JevCategorizationAttempt.choice_confidence >= JEV_MEMORY_MIN_CONFIDENCE,
+                JevCategorizationAttempt.category_id.is_not(None),
+            )
+            .distinct()
+        ):
+            if subject_id is not None and category_id is not None:
+                found.add((subject_id, category_id))
+    return found
+
+
+def _claim_only_jev(
+    session: Session,
+    only: frozenset[str] | None,
+) -> list[tuple[str, UUID]]:
     rows = session.execute(
         select(Claim.raw_description, ClaimCategory.category_id, Claim.id)
         .join(ClaimCategory, ClaimCategory.claim_id == Claim.id)
         .where(~Claim.id.in_(select(TransactionClaim.claim_id)))
     ).all()
-    found: list[tuple[str, UUID]] = []
+    candidates: list[tuple[str, UUID, UUID]] = []
     for raw_description, category_id, claim_id in rows:
-        if not _jev_applied(session, category_id=category_id, claim_id=claim_id):
-            continue
         counterparty = " ".join(raw_description.split())[:300]
-        if counterparty:
-            found.append((counterparty, category_id))
-    return found
-
-
-def _jev_applied(
-    session: Session,
-    *,
-    category_id: UUID,
-    transaction_id: UUID | None = None,
-    claim_id: UUID | None = None,
-) -> bool:
-    query = select(JevCategorizationAttempt.id).where(
-        JevCategorizationAttempt.action == "apply",
-        JevCategorizationAttempt.category_id == category_id,
-        JevCategorizationAttempt.choice_confidence >= JEV_MEMORY_MIN_CONFIDENCE,
-    )
-    if transaction_id is not None:
-        query = query.where(JevCategorizationAttempt.transaction_id == transaction_id)
-    elif claim_id is not None:
-        query = query.where(JevCategorizationAttempt.claim_id == claim_id)
-    else:
-        return False
-    return session.scalar(query.limit(1)) is not None
-
-
-def _primary_category(session: Session, version_id: UUID) -> UUID | None:
-    rows = session.execute(
-        select(Category.id, Category.name, Category.parent_id)
-        .join(CategorySplit, CategorySplit.category_id == Category.id)
-        .where(CategorySplit.transaction_version_id == version_id)
-    ).all()
-    usable = [
-        category_id
-        for category_id, name, parent_id in rows
-        if not (parent_id is None and name == _UNCATEGORIZED)
+        key = normalize_counterparty(counterparty) if counterparty else ""
+        if key and (only is None or key in only):
+            candidates.append((key, category_id, claim_id))
+    applied = _jev_applied_pairs(session, "claim_id", [claim_id for _k, _c, claim_id in candidates])
+    return [
+        (key, category_id)
+        for key, category_id, claim_id in candidates
+        if (claim_id, category_id) in applied
     ]
-    if len(usable) != 1:
-        return None
-    category_id = usable[0]
-    if not isinstance(category_id, UUID):
-        return None
-    return category_id
+
+
+def _primary_categories(
+    session: Session,
+    version_ids: set[UUID],
+) -> dict[UUID, UUID | None]:
+    """Each version's single non-Uncategorized Category, or None when not exactly one."""
+    usable: dict[UUID, list[UUID]] = defaultdict(list)
+    for ids in _chunks(list(version_ids)):
+        for version_id, category_id, name, parent_id in session.execute(
+            select(
+                CategorySplit.transaction_version_id, Category.id, Category.name, Category.parent_id
+            )
+            .join(CategorySplit, CategorySplit.category_id == Category.id)
+            .where(CategorySplit.transaction_version_id.in_(ids))
+        ):
+            if not (parent_id is None and name == _UNCATEGORIZED):
+                usable[version_id].append(category_id)
+    return {
+        version_id: (usable[version_id][0] if len(usable.get(version_id, ())) == 1 else None)
+        for version_id in version_ids
+    }

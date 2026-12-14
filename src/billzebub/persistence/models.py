@@ -636,7 +636,15 @@ class CorrectionEvent(Base):
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
 
-    __table_args__ = (CheckConstraint("length(btrim(reason)) > 0", name="reason_present"),)
+    __table_args__ = (
+        CheckConstraint("length(btrim(reason)) > 0", name="reason_present"),
+        Index(
+            "ix_correction_event_transaction_created",
+            "transaction_id",
+            "created_at",
+            "id",
+        ),
+    )
 
 
 class CategorySplit(Base):

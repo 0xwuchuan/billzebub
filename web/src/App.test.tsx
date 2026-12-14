@@ -160,6 +160,120 @@ describe("App", () => {
     expect(document.querySelector(".drawer-backdrop")).toBeNull();
   });
 
+  it("shows the chosen Category before the server answers", async () => {
+    seedOnboarded();
+    window.location.hash = "#/overview";
+    const base = mockWorkspace({
+      transactions: [transaction],
+      reviews: [pendingReview],
+      categories: [
+        {
+          id: "00000000-0000-0000-0000-000000000099",
+          name: "Synthetic Food",
+          parent_id: null,
+          active: true,
+        },
+      ],
+    });
+    let release: () => void = () => undefined;
+    const fetchMock = vi.fn(
+      async (raw: RequestInfo | URL, init?: RequestInit) => {
+        if (String(raw).endsWith("/category")) {
+          await new Promise<void>((resolve) => {
+            release = resolve;
+          });
+        }
+        return base(raw, init);
+      },
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(<App />);
+    fireEvent.click(
+      await screen.findByRole("button", { name: /Synthetic Coffee/ }),
+    );
+    fireEvent.click(
+      await screen.findByLabelText("Category for Synthetic Coffee"),
+    );
+    fireEvent.click(screen.getByRole("option", { name: "Synthetic Food" }));
+    fireEvent.click(screen.getByRole("button", { name: "Categorize" }));
+
+    const detail = await screen.findByRole("complementary", {
+      name: "Synthetic Coffee",
+    });
+    await waitFor(() => {
+      expect(detail.querySelector(".cat-chip")).toHaveTextContent(
+        "Synthetic Food",
+      );
+    });
+    const pending = fetchMock.mock.calls.filter((call) =>
+      String(call[0]).endsWith("/category"),
+    );
+    expect(pending).toHaveLength(1);
+    release();
+    await waitFor(() => {
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    });
+    expect(detail.querySelector(".cat-chip")).toHaveTextContent(
+      "Synthetic Food",
+    );
+  });
+
+  it("rolls the optimistic Category back when the server rejects it", async () => {
+    seedOnboarded();
+    window.location.hash = "#/overview";
+    const base = mockWorkspace({
+      transactions: [transaction],
+      reviews: [pendingReview],
+      categories: [
+        {
+          id: "00000000-0000-0000-0000-000000000099",
+          name: "Synthetic Food",
+          parent_id: null,
+          active: true,
+        },
+      ],
+    });
+    const fetchMock = vi.fn(
+      async (raw: RequestInfo | URL, init?: RequestInit) => {
+        if (String(raw).endsWith("/category")) {
+          return new Response(
+            JSON.stringify({
+              type: "https://billzebub.local/problems/transaction_stale",
+              title: "Transaction changed",
+              status: 412,
+              detail: "transaction_stale",
+            }),
+            {
+              status: 412,
+              headers: { "Content-Type": "application/problem+json" },
+            },
+          );
+        }
+        return base(raw, init);
+      },
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(<App />);
+    fireEvent.click(
+      await screen.findByRole("button", { name: /Synthetic Coffee/ }),
+    );
+    fireEvent.click(
+      await screen.findByLabelText("Category for Synthetic Coffee"),
+    );
+    fireEvent.click(screen.getByRole("option", { name: "Synthetic Food" }));
+    fireEvent.click(screen.getByRole("button", { name: "Categorize" }));
+
+    expect(await screen.findByRole("alert")).toBeInTheDocument();
+    const detail = await screen.findByRole("complementary", {
+      name: "Synthetic Coffee",
+    });
+    expect(detail.querySelector(".cat-chip")).not.toHaveTextContent(
+      "Synthetic Food",
+    );
+  });
+
   it("keeps Quiet Rail chrome when the API is down", async () => {
     seedOnboarded();
     window.location.hash = "#/overview";

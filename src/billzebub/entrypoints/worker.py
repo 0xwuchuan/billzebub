@@ -34,6 +34,11 @@ from billzebub.jev_categorizer import (
     jev_retry_delay,
 )
 from billzebub.jobs import EnqueuedJob, JobQueue
+from billzebub.merchant_memory import (
+    REFRESH_MERCHANT_MEMORY_JOB,
+    MerchantMemoryError,
+    run_memory_refresh_job,
+)
 from billzebub.payment_reminders import (
     PAYMENT_REMINDER_JOB,
     PaymentReminderScheduler,
@@ -204,6 +209,18 @@ def worker_handlers(
     }
 
 
+def memory_refresh_handler(database: Database) -> JobHandler:
+    """Recompute one merchant rule; an owner request queued it after its commit."""
+
+    def refresh_merchant_memory(payload: dict[str, Any]) -> None:
+        try:
+            run_memory_refresh_job(database, payload)
+        except MerchantMemoryError as error:
+            raise TerminalJobError("invalid_memory_refresh_job") from error
+
+    return refresh_merchant_memory
+
+
 def jev_proposer_from_settings(settings: Settings) -> JevProposer | None:
     try:
         key = resolve_typesafe_api_key(os.environ)
@@ -272,6 +289,7 @@ def main() -> None:
 
     handlers = worker_handlers(queue, extraction, reconciliation, categorizer, recurrings)
     handlers[PAYMENT_REMINDER_JOB] = send_reminders
+    handlers[REFRESH_MERCHANT_MEMORY_JOB] = memory_refresh_handler(database)
     worker = Worker(
         queue,
         handlers=handlers,

@@ -216,8 +216,47 @@ export function useWorkspace() {
       }));
       return true;
     }
+    const category = workspace.categories.find(
+      (item) => item.id === categoryId,
+    );
+    const needsCategory = (review: Review) =>
+      review.subject_type === "transaction" &&
+      review.subject_id === transaction.id &&
+      review.condition_code === "categorization_needed";
+    const removedReviewIds = new Set(
+      workspace.reviews.filter(needsCategory).map((review) => review.id),
+    );
     setSaving(transaction.id);
     setError(null);
+    if (category !== undefined) {
+      // Show the choice at once; the server answer replaces it, or it rolls back.
+      setWorkspace((current) => ({
+        ...current,
+        transactions: {
+          ...current.transactions,
+          items: current.transactions.items.map((item) =>
+            item.id === transaction.id
+              ? {
+                  ...item,
+                  category_splits: [
+                    {
+                      id: category.id,
+                      name: category.name,
+                      amount: item.posted_amount,
+                    },
+                  ],
+                  reviews: item.reviews.filter(
+                    (review) =>
+                      review.condition_code !== "categorization_needed",
+                  ),
+                }
+              : item,
+          ),
+        },
+        reviews: current.reviews.filter((review) => !needsCategory(review)),
+      }));
+    }
+    const priorReviews = workspace.reviews;
     try {
       const updated = await categorizeTransaction(transaction, categoryId);
       setWorkspace((current) => ({
@@ -228,17 +267,27 @@ export function useWorkspace() {
             item.id === updated.id ? updated : item,
           ),
         },
-        reviews: current.reviews.filter(
-          (review) =>
-            !(
-              review.subject_type === "transaction" &&
-              review.subject_id === updated.id &&
-              review.condition_code === "categorization_needed"
-            ),
-        ),
+        reviews: current.reviews.filter((review) => !needsCategory(review)),
       }));
       return true;
     } catch (requestError) {
+      setWorkspace((current) => {
+        const stillListed = new Set(current.reviews.map((review) => review.id));
+        return {
+          ...current,
+          transactions: {
+            ...current.transactions,
+            items: current.transactions.items.map((item) =>
+              item.id === transaction.id ? transaction : item,
+            ),
+          },
+          // Keep the original order, and keep any review removed meanwhile for another reason.
+          reviews: priorReviews.filter(
+            (review) =>
+              stillListed.has(review.id) || removedReviewIds.has(review.id),
+          ),
+        };
+      });
       setError(messageFor(requestError));
       return false;
     } finally {

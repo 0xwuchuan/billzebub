@@ -65,6 +65,7 @@ from billzebub.jev_categorizer import enqueue_accepted_claim
 from billzebub.jobs import JobQueue
 from billzebub.owner_actors import OwnerActors
 from billzebub.owner_transaction_actions import (
+    MemoryRefresh,
     OwnerCategorizationCommand,
     OwnerTransactionActionError,
     OwnerTransactionActions,
@@ -83,6 +84,7 @@ from billzebub.recurrings import (
     RecurringSummary,
     RecurringUpdate,
 )
+from billzebub.request_timing import RequestTimingMiddleware
 from billzebub.review_actions import (
     ReviewActionError,
     ReviewActions,
@@ -1846,6 +1848,7 @@ def create_app(
                     expected_version=expected_version,
                     category_id=payload.category_id,
                     actor_id=actors.resolve(identity),
+                    memory_refresh=MemoryRefresh.DEFER,
                 )
             )
             transaction = workspace.get_transaction(transaction_id)
@@ -2256,6 +2259,7 @@ def create_app(
         excluded_prefixes=UNCOMPRESSED_CREDENTIAL_PREFIXES,
     )
     app.add_middleware(EnsureAcceptEncodingVary)
+    app.add_middleware(RequestTimingMiddleware)
 
     return app
 
