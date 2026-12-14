@@ -53,6 +53,7 @@ class OwnerCategorizationCommand:
     actor_id: UUID
     reason: str = "owner_categorization"
     memory_refresh: MemoryRefresh = MemoryRefresh.INLINE
+    smoke: bool = False
 
 
 class OwnerTransactionActions:
@@ -80,6 +81,12 @@ class OwnerTransactionActions:
         category = session.get(Category, command.category_id)
         if category is None or not category.active or self._is_uncategorized(category):
             raise OwnerTransactionActionError("Category is not available for categorization")
+        if command.smoke and {split.category_id for split in snapshot.category_splits} != {
+            category.id
+        }:
+            raise OwnerTransactionActionError(
+                "a smoke categorization must keep the Transaction's current Category"
+            )
         try:
             updated = self._history.correct_in_session(
                 session,
@@ -96,10 +103,14 @@ class OwnerTransactionActions:
                         ),
                     ),
                     actor_id=command.actor_id,
+                    source="smoke" if command.smoke else None,
                 ),
             )
         except FinancialHistoryError as error:
             raise OwnerTransactionActionError(str(error)) from error
+        if command.smoke:
+            # A smoke write re-applies the current Category: no exclusion or memory change.
+            return updated
         if command.reason == "owner_categorization":
             clear_exclusion(session, command.transaction_id)
         if command.memory_refresh is MemoryRefresh.INLINE:

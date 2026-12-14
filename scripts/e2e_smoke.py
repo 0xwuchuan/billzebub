@@ -56,7 +56,7 @@ def percentiles(samples: list[float]) -> tuple[float, float]:
 
 # The server's token limit is 120 requests/minute, shared with browser sessions.
 MAX_REQUESTS_PER_MINUTE = 90
-CATEGORIZE_SAMPLES = 6  # even, so the transaction ends in its original category
+CATEGORIZE_SAMPLES = 6
 CATEGORIZE_SERVER_P95_BUDGET_MS = 300.0
 _SERVER_TIMING = re.compile(r"(?:^|[,\s])app;dur=([0-9.]+)")
 
@@ -217,10 +217,14 @@ class Smoke:
                     raise AssertionError("cleanup could not obtain category ETag")
 
     def categorize_latency(self) -> None:
-        """Time recategorizing one transaction, then put it back where it was."""
-        code, listed, _ = self.request("GET", "/api/v1/categories")
-        if code != 200:
-            raise AssertionError(f"categories HTTP {code}")
+        """Time the categorize write path without changing any Category.
+
+        Each sample re-applies the Transaction's current Category with the smoke
+        marker, so the server records the Correction as `source=smoke`: merchant
+        memory ignores it and no refresh is queued. The server rejects the marker
+        if the Category would change, so an older server that ignores the header
+        fails the run instead of recategorizing a real Transaction.
+        """
         code, page, _ = self.request("GET", "/api/v1/transactions")
         if code != 200:
             raise AssertionError(f"transactions HTTP {code}")
@@ -238,52 +242,35 @@ class Smoke:
         if target is None:
             raise AssertionError("no singly categorized expense to time")
         original = target["category_splits"][0]["id"]
-        alternate = next(
-            (
-                item["id"]
-                for item in listed["items"]
-                if item["active"] and item["name"] != "Uncategorized" and item["id"] != original
-            ),
-            None,
-        )
-        if alternate is None:
-            raise AssertionError("no second category to time against")
         path = f"/api/v1/transactions/{target['id']}"
         code, _, headers = self.request("GET", path)
         if code != 200:
             raise AssertionError(f"transaction HTTP {code}")
         etag = headers["ETag"]
-        current = original
         round_trips: list[float] = []
         server: list[float] = []
-        try:
-            for index in range(CATEGORIZE_SAMPLES):
-                destination = alternate if index % 2 == 0 else original
-                started = time.perf_counter()
-                code, body, headers = self.request(
-                    "PUT",
-                    path + "/category",
-                    payload={"category_id": destination},
-                    headers={"If-Match": etag},
-                )
-                round_trips.append((time.perf_counter() - started) * 1000)
-                if code != 200:
-                    raise AssertionError(f"categorize HTTP {code}")
-                assert_safe_json(body)
-                current, etag = destination, headers["ETag"]
-                elapsed = server_time_ms(headers)
-                if elapsed is not None:
-                    server.append(elapsed)
-        finally:
-            if current != original:
-                code, _, _ = self.request(
-                    "PUT",
-                    path + "/category",
-                    payload={"category_id": original},
-                    headers={"If-Match": etag},
-                )
-                if code != 200:
-                    raise AssertionError(f"restoring the original category failed: HTTP {code}")
+        for _ in range(CATEGORIZE_SAMPLES):
+            started = time.perf_counter()
+            code, body, headers = self.request(
+                "PUT",
+                path + "/category",
+                payload={"category_id": original},
+                headers={"If-Match": etag, "X-Billzebub-Smoke": "1"},
+            )
+            round_trips.append((time.perf_counter() - started) * 1000)
+            if code != 200:
+                raise AssertionError(f"categorize HTTP {code}")
+            assert_safe_json(body)
+            splits = body.get("category_splits", []) if isinstance(body, dict) else []
+            if [split.get("id") for split in splits] != [original]:
+                raise AssertionError("smoke categorize changed the Category")
+            etag = headers["ETag"]
+            elapsed = server_time_ms(headers)
+            if elapsed is not None:
+                server.append(elapsed)
+        code, after, _ = self.request("GET", path)
+        if code != 200 or [split["id"] for split in after["category_splits"]] != [original]:
+            raise AssertionError("transaction Category changed during the smoke run")
         p50, p95 = percentiles(round_trips)
         print(f"categorize round trip: p50={p50:.1f}ms p95={p95:.1f}ms n={len(round_trips)}")
         if not server:

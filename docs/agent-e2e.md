@@ -62,13 +62,17 @@ failure. The request pacer holds the run to 90 requests per minute, under the de
 120 requests/minute bucket that browser sessions share; avoid simultaneous runs with
 the same token.
 
-The categorize check picks one singly categorized expense with no open Review, moves
-it between its Category and another active one six times (so it ends where it began),
-and restores the original Category even if a sample fails. It reports the round trip
-and the server time read from the `Server-Timing: app;dur=…` response header, which
-excludes the network, and fails if server p95 exceeds 300 ms. This is the only smoke
-step that writes a real Transaction: its Category is unchanged afterwards, but the
-append-only history gains six Corrections and the worker recomputes the merchant rule.
+The categorize check picks one singly categorized expense with no open Review and
+re-applies its current Category six times with the `X-Billzebub-Smoke: 1` header. The
+server accepts that header only from a bearer API token, and only when the Category
+would not change; it records each Correction with `source=smoke`, leaves merchant
+memory exclusions alone and queues no memory refresh. Merchant memory ignores smoke
+events. The check reports the round trip and the server time read from the
+`Server-Timing: app;dur=…` response header, which excludes the network, and fails if
+server p95 exceeds 300 ms. The Transaction's Category is never changed, so no restore
+is needed and spending totals are untouched; the append-only history still gains six
+tagged versions and Corrections.
+
 Muse's review cards show less detail under token auth; that is expected.
 
 For browser testing, use Playwright's `page.request` so the session cookie goes

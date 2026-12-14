@@ -1832,6 +1832,7 @@ def create_app(
         response_model=OwnerTransactionWire,
     )
     def categorize_owner_transaction(
+        request: Request,
         transaction_id: UUID,
         payload: OwnerCategorizePayload,
         identity: OwnerIdentity = browser_mutation_dependency,
@@ -1841,6 +1842,7 @@ def create_app(
         if_match: str | None = Header(default=None, alias="If-Match"),
     ) -> JSONResponse:
         expected_version = _expected_version(if_match, transaction_id)
+        smoke = _smoke_marker(request)
         try:
             actions.categorize(
                 OwnerCategorizationCommand(
@@ -1849,6 +1851,7 @@ def create_app(
                     category_id=payload.category_id,
                     actor_id=actors.resolve(identity),
                     memory_refresh=MemoryRefresh.DEFER,
+                    smoke=smoke,
                 )
             )
             transaction = workspace.get_transaction(transaction_id)
@@ -2791,6 +2794,20 @@ def _agent_response(
     if replayed:
         headers["Idempotent-Replay"] = "true"
     return JSONResponse(status_code=status_code, content=body, headers=headers)
+
+
+def _smoke_marker(request: Request) -> bool:
+    """`X-Billzebub-Smoke: 1` from a bearer API token marks a no-change smoke categorize."""
+    if request.headers.get("x-billzebub-smoke") != "1":
+        return False
+    principal = getattr(request.state, "api_token_principal", None)
+    if principal is None or principal.via != "bearer":
+        raise ProblemError(
+            status.HTTP_403_FORBIDDEN,
+            "smoke_marker_requires_bearer_token",
+            "Smoke marker requires a bearer API token",
+        )
+    return True
 
 
 def _transaction_etag(transaction: Any) -> str:
