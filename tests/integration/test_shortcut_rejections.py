@@ -158,7 +158,6 @@ AMOUNT_VARIANTS = [
     ("Transfer of SGD 45.60 via PayNow on 7 Mar 2026", Decimal("45.60")),
     ("On 26 Nov you paid 90.00 to Alex", Decimal("90.00")),
     ("12.34 dollars", Decimal("12.34")),
-    ("$12 and $5", Decimal(12)),
 ]
 
 
@@ -471,6 +470,12 @@ REJECTED = {
         "invalid_amount",
         "Shortcut: amount not readable",
         "money",
+    ),
+    "amount_two_distinct_with_currency": (
+        _body(_wallet(amount="$12 and $5")),
+        "ambiguous_amount",
+        "Shortcut: more than one amount",
+        "$12 and $5",
     ),
     "amount_huge": (
         _body(_wallet(amount="$99,999,999.00")),
@@ -1113,3 +1118,129 @@ def test_replay_of_a_rejection_made_by_an_older_parser_version_stays_one_review(
 
     assert _counts(database)["reviews"] == 1
     assert _counts(database)["extractions"] == 1
+
+
+AMBIGUOUS = [
+    "12.50 fee ... 550.00",
+    "12.50 fee waived; paid 550.00",
+    "12.50 fee \u2026 550.00",
+    "Paid 550.00 via PayNow on 26 Nov 2026, fee S$1.00",
+    "$550.00 (incl. $12.50 fee)",
+    "550.00 SGD, balance 1,234.00",
+    "USD 12.00 and 12.00",
+    "-550.00 refunded, was 550.00",
+]
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("amount", AMBIGUOUS)
+def test_notification_text_with_two_distinct_amounts_is_an_attention_review(
+    database: Database, tmp_path: Path, amount: str
+) -> None:
+    _account(database)
+
+    status, _ = _send(_ingestion(database, tmp_path), _body(_wallet(amount=amount)))
+
+    assert status is AppleWalletCaptureStatus.REVIEW_REQUIRED
+    assert _counts(database)["claims"] == 0
+    with database.transaction() as session:
+        review = session.scalars(select(PendingReview)).one()
+        extraction = session.scalars(select(Extraction)).one()
+    assert extraction.failure_code == "ambiguous_amount"
+    assert review.condition_code == "shortcut_payload_invalid"
+    assert review.severity == "attention"
+    assert review.context["failure_code"] == "ambiguous_amount"
+    assert review.context["subject"] == "Shortcut: more than one amount"
+    assert amount in review.context["body"]
+
+
+@pytest.mark.integration
+def test_ambiguous_amount_quotes_a_truncated_single_line_of_the_text(
+    database: Database, tmp_path: Path
+) -> None:
+    _account(database)
+    amount = "12.50 fee\n" + "x" * 200 + " 550.00"
+
+    _send(_ingestion(database, tmp_path), _body(_wallet(amount=amount)))
+
+    with database.transaction() as session:
+        review = session.scalars(select(PendingReview)).one()
+    body = review.context["body"]
+    quoted = body.split('"', 1)[1].rsplit('"', 1)[0]
+    assert len(quoted) == 80
+    assert quoted.endswith("...")
+    assert quoted.startswith("12.50 fee x")
+    assert "\n" not in quoted
+
+
+REPEATED = [
+    "550.00 ... 550.00",
+    "Paid 550.00 via PayNow, total 550.00",
+    "S$1,234.50 charged; 1234.50 SGD",
+    "$550.00 (550.00)",
+    "550.00 via PayNow on 26 Nov 2026 at 3:05 PM, ref 1234 5678, amount 550",
+]
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("amount", REPEATED)
+def test_notification_text_repeating_the_same_amount_counts_as_one(
+    database: Database, tmp_path: Path, amount: str
+) -> None:
+    _account(database)
+
+    status, _ = _send(_ingestion(database, tmp_path), _body(_wallet(amount=amount)))
+
+    assert status is AppleWalletCaptureStatus.ACCEPTED
+    claim = _only_claim(database)
+    assert claim.authorized_amount in {Decimal("-550.00"), Decimal("-1234.50")}
+    assert _counts(database)["reviews"] == 0
+
+
+SINGLE = [
+    ("550.00 via PayNow on 26 Nov 2026 at 3:05 PM", Decimal("550.00")),
+    ("Paid 90.00 to Alex, ref 12345678", Decimal("90.00")),
+    ("90.00", Decimal("90.00")),
+]
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(("amount", "expected"), SINGLE)
+def test_notification_text_with_one_amount_and_reference_numbers_ingests(
+    database: Database, tmp_path: Path, amount: str, expected: Decimal
+) -> None:
+    _paylah(database)
+    payload = {
+        "schema_version": "realtime-1",
+        "source": "paylah",
+        "name": "PayNow",
+        "amount": amount,
+        "date": "7 Mar 2026 at 9:05 PM",
+    }
+
+    status, _ = _send(_ingestion(database, tmp_path), _body(payload))
+
+    assert status is AppleWalletCaptureStatus.ACCEPTED
+    assert _only_claim(database).authorized_amount == -expected
+
+
+@pytest.mark.integration
+def test_replay_failed_breakdown_lists_ambiguous_amount_separately(
+    database: Database, tmp_path: Path
+) -> None:
+    _account(database)
+    _paylah(database)
+    _stored_failures(
+        database,
+        tmp_path,
+        [
+            _body(_paylah_payload("12.50 fee ... 550.00")),
+            _body(_paylah_payload("550.00 ... 550.00")),
+            _body(_paylah_payload("soon")),
+        ],
+    )
+
+    report = _ingestion(database, tmp_path).replay_failed()
+
+    assert report.would_create == 1
+    assert report.still_rejected == {"ambiguous_amount": 1, "invalid_amount": 1}

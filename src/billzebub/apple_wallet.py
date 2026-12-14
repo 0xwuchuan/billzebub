@@ -250,6 +250,7 @@ class AppleWalletIngestion:
             "invalid_payload_values",
             "invalid_json",
             "invalid_amount",
+            "ambiguous_amount",
             "invalid_occurrence_time",
             "invalid_card_label",
         }
@@ -782,18 +783,46 @@ class AppleWalletIngestion:
         return values
 
     def _amount(self, value: str) -> _Amount | _Reject | _Ignore:
-        """Strict parse first; for notification text, fall back to its first money-like amount."""
+        """Strict parse first; for notification text, use its one money-like amount.
+
+        Two or more distinct money-like amounts are ambiguous. Repeats of one amount count once,
+        and reference numbers (bare integers without a currency or cents) are not amounts.
+        """
         strict = self._strict_amount(value)
         if not isinstance(strict, _Reject):
             return strict
         text = unicodedata.normalize("NFKC", value)
+        found: list[tuple[str, _Amount | _Reject | _Ignore]] = []
         for candidate in _CANDIDATE.finditer(text):
             if candidate["pre"] or candidate["post"] or re.search(r"\.\d{2}$", candidate["num"]):
-                lenient = self._strict_amount(candidate[0].strip())
-                if not isinstance(lenient, _Reject):
-                    return lenient
-                return strict if lenient.code == strict.code else lenient
-        return strict
+                found.append((candidate[0].strip(), self._strict_amount(candidate[0].strip())))
+        if not found:
+            return strict
+        distinct = {self._amount_identity(candidate, parsed) for candidate, parsed in found}
+        if len(distinct) > 1:
+            return _Reject(
+                "ambiguous_amount",
+                "Shortcut: more than one amount",
+                "The amount field holds more than one amount, so it is unclear which is the "
+                f'payment: "{self._quote(value)}". Send just the payment amount from the Shortcut.',
+            )
+        first = found[0][1]
+        if isinstance(first, _Reject):
+            return strict if first.code == strict.code else first
+        return first
+
+    @staticmethod
+    def _amount_identity(candidate: str, parsed: _Amount | _Reject | _Ignore) -> object:
+        if isinstance(parsed, _Amount):
+            return ("amount", parsed.value.normalize(), parsed.currency)
+        if isinstance(parsed, _Ignore):
+            return ("ignored", parsed.reason, re.sub(r"\D", "", candidate).lstrip("0"))
+        return ("unreadable", candidate.casefold())
+
+    @staticmethod
+    def _quote(value: str) -> str:
+        text = " ".join(value.split())
+        return text if len(text) <= 80 else text[:77] + "..."
 
     def _strict_amount(self, value: str) -> _Amount | _Reject | _Ignore:
         text = (
