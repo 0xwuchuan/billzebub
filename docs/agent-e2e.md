@@ -56,10 +56,20 @@ python3 scripts/e2e_smoke.py /private/path/agent-e2e.token
 ```
 
 The stdlib script checks readiness, reads, a temporary Category create/read/delete
-round trip, forbidden operations, raw-token cookie rejection, and response keys.
-It reports ten-sample p50/p95 read latency and exits nonzero on failure. The default
-120 requests/minute bucket is shared with browser sessions; avoid simultaneous
-runs with the same token.
+round trip, forbidden operations, raw-token cookie rejection, response keys, and
+categorize latency. It reports ten-sample p50/p95 read latency and exits nonzero on
+failure. The request pacer holds the run to 90 requests per minute, under the default
+120 requests/minute bucket that browser sessions share; avoid simultaneous runs with
+the same token.
+
+The categorize check picks one singly categorized expense with no open Review, moves
+it between its Category and another active one six times (so it ends where it began),
+and restores the original Category even if a sample fails. It reports the round trip
+and the server time read from the `Server-Timing: app;dur=…` response header, which
+excludes the network, and fails if server p95 exceeds 300 ms. This is the only smoke
+step that writes a real Transaction: its Category is unchanged afterwards, but the
+append-only history gains six Corrections and the worker recomputes the merchant rule.
+Muse's review cards show less detail under token auth; that is expected.
 
 For browser testing, use Playwright's `page.request` so the session cookie goes
 into that page's browser context (disable request tracing/logging for sign-in):

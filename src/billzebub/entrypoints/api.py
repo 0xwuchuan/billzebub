@@ -6,9 +6,11 @@ import uvicorn
 
 from billzebub.api import create_app
 from billzebub.config import Settings
+from billzebub.request_timing import configure_request_logging
 
 
 def main() -> None:
+    configure_request_logging()
     settings = Settings()
     # NAS mode publishes the container only through host-local Tailscale Serve.
     # The proxy is therefore the sole source of forwarded browser scheme headers.

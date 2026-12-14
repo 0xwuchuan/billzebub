@@ -9,6 +9,7 @@ from sqlalchemy import select
 
 from billzebub.jobs import JobQueue
 from billzebub.owner_transaction_actions import (
+    MemoryRefresh,
     OwnerCategorizationCommand,
     OwnerTransactionActionError,
     OwnerTransactionActions,
@@ -160,6 +161,7 @@ class ReviewActions:
                         expected_version=transaction.current_version,
                         category_id=category_id,
                         actor_id=actor_id,
+                        memory_refresh=MemoryRefresh.DEFER,
                     ),
                 )
             except OwnerTransactionActionError as error:

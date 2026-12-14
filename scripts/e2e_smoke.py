@@ -11,6 +11,7 @@ import statistics
 import time
 import urllib.error
 import urllib.request
+from collections import deque
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -53,6 +54,46 @@ def percentiles(samples: list[float]) -> tuple[float, float]:
     return statistics.median(samples), statistics.quantiles(samples, n=100, method="inclusive")[94]
 
 
+# The server's token limit is 120 requests/minute, shared with browser sessions.
+MAX_REQUESTS_PER_MINUTE = 90
+CATEGORIZE_SAMPLES = 6  # even, so the transaction ends in its original category
+CATEGORIZE_SERVER_P95_BUDGET_MS = 300.0
+_SERVER_TIMING = re.compile(r"(?:^|[,\s])app;dur=([0-9.]+)")
+
+
+class RequestBudget:
+    """Sliding-window pacing that keeps a run well under the server's rate limit."""
+
+    def __init__(
+        self,
+        limit: int = MAX_REQUESTS_PER_MINUTE,
+        clock: Callable[[], float] = time.monotonic,
+        sleep: Callable[[float], None] = time.sleep,
+    ) -> None:
+        self._limit = limit
+        self._clock = clock
+        self._sleep = sleep
+        self._sent: deque[float] = deque()
+
+    def acquire(self) -> None:
+        now = self._clock()
+        while self._sent and self._sent[0] <= now - 60:
+            self._sent.popleft()
+        if len(self._sent) >= self._limit:
+            self._sleep(self._sent[0] + 60 - now)
+            now = self._clock()
+            while self._sent and self._sent[0] <= now - 60:
+                self._sent.popleft()
+        self._sent.append(now)
+
+
+def server_time_ms(headers: Any) -> float | None:
+    """Server time from the Server-Timing header, which excludes the network round trip."""
+    value = headers.get("Server-Timing") if headers is not None else None
+    match = _SERVER_TIMING.search(value) if value else None
+    return float(match.group(1)) if match else None
+
+
 def redact(text: str, token: str) -> str:
     if token:
         text = text.replace(token, "[REDACTED]")
@@ -91,6 +132,7 @@ class Smoke:
         self.token = token
         self.failures = 0
         self.opener = urllib.request.build_opener(NoRedirect())
+        self.budget = RequestBudget()
 
     def request(
         self,
@@ -101,6 +143,7 @@ class Smoke:
         headers: dict[str, str] | None = None,
         bearer: bool = True,
     ) -> tuple[int, Any, Any]:
+        self.budget.acquire()
         outgoing = {"Accept": "application/json"}
         if bearer:
             outgoing["Authorization"] = f"Bearer {self.token}"
@@ -173,6 +216,86 @@ class Smoke:
                 else:
                     raise AssertionError("cleanup could not obtain category ETag")
 
+    def categorize_latency(self) -> None:
+        """Time recategorizing one transaction, then put it back where it was."""
+        code, listed, _ = self.request("GET", "/api/v1/categories")
+        if code != 200:
+            raise AssertionError(f"categories HTTP {code}")
+        code, page, _ = self.request("GET", "/api/v1/transactions")
+        if code != 200:
+            raise AssertionError(f"transactions HTTP {code}")
+        target = next(
+            (
+                item
+                for item in page["items"]
+                if item["kind"] == "expense"
+                and not item["reviews"]
+                and len(item["category_splits"]) == 1
+                and item["category_splits"][0]["name"] != "Uncategorized"
+            ),
+            None,
+        )
+        if target is None:
+            raise AssertionError("no singly categorized expense to time")
+        original = target["category_splits"][0]["id"]
+        alternate = next(
+            (
+                item["id"]
+                for item in listed["items"]
+                if item["active"] and item["name"] != "Uncategorized" and item["id"] != original
+            ),
+            None,
+        )
+        if alternate is None:
+            raise AssertionError("no second category to time against")
+        path = f"/api/v1/transactions/{target['id']}"
+        code, _, headers = self.request("GET", path)
+        if code != 200:
+            raise AssertionError(f"transaction HTTP {code}")
+        etag = headers["ETag"]
+        current = original
+        round_trips: list[float] = []
+        server: list[float] = []
+        try:
+            for index in range(CATEGORIZE_SAMPLES):
+                destination = alternate if index % 2 == 0 else original
+                started = time.perf_counter()
+                code, body, headers = self.request(
+                    "PUT",
+                    path + "/category",
+                    payload={"category_id": destination},
+                    headers={"If-Match": etag},
+                )
+                round_trips.append((time.perf_counter() - started) * 1000)
+                if code != 200:
+                    raise AssertionError(f"categorize HTTP {code}")
+                assert_safe_json(body)
+                current, etag = destination, headers["ETag"]
+                elapsed = server_time_ms(headers)
+                if elapsed is not None:
+                    server.append(elapsed)
+        finally:
+            if current != original:
+                code, _, _ = self.request(
+                    "PUT",
+                    path + "/category",
+                    payload={"category_id": original},
+                    headers={"If-Match": etag},
+                )
+                if code != 200:
+                    raise AssertionError(f"restoring the original category failed: HTTP {code}")
+        p50, p95 = percentiles(round_trips)
+        print(f"categorize round trip: p50={p50:.1f}ms p95={p95:.1f}ms n={len(round_trips)}")
+        if not server:
+            raise AssertionError("no Server-Timing header on categorize responses")
+        server_p50, server_p95 = percentiles(server)
+        print(f"categorize server time: p50={server_p50:.1f}ms p95={server_p95:.1f}ms")
+        if server_p95 > CATEGORIZE_SERVER_P95_BUDGET_MS:
+            raise AssertionError(
+                f"categorize server p95 {server_p95:.0f}ms exceeds "
+                f"{CATEGORIZE_SERVER_P95_BUDGET_MS:.0f}ms"
+            )
+
     def deny(self, method: str, path: str) -> None:
         path = re.sub(r"\{[^}]+\}", "00000000-0000-0000-0000-000000000000", path)
         # Deliberately includes a synthetic reference; no real password is read.
@@ -212,6 +335,7 @@ class Smoke:
         for path in READ_PATHS[:2]:
             self.check(f"signed-in read {path}", lambda path=path: self.read(path))
         self.check("category write round-trip", self.category_round_trip)
+        self.check("categorize latency", self.categorize_latency)
         for method, path in sorted(human_routes):
             self.check(
                 f"denial {method} {path}", lambda method=method, path=path: self.deny(method, path)

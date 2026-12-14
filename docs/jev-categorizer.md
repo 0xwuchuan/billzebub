@@ -61,6 +61,19 @@ billzebub jev requeue-failed --apply
 
 The command prints `before failed=… active=…` and `after failed=… active=… requeued=…`. `failed` counts failed categorize jobs with `last_error_code=jev_unavailable`. `active` counts how many of those subjects already have a queued or running job.
 
+### Keeping merchant memory fresh
+
+An owner categorization in the web app, a Review decision, or a merchant-group apply or
+undo never recomputes the rule inside the request. It queues a `refresh_merchant_memory`
+job in the same database transaction, so the job exists exactly when the categorization
+committed. The worker runs it: it completes any other queued refresh for that key, then
+recomputes that one rule from the key's own Transactions (a fixed number of queries,
+independent of total history). Several quick categorizations of one merchant therefore
+cost one recompute. Until the worker runs the job, the previous rule stays in force.
+Worker-side categorizations (Jev applies and memory applies) still recompute inline.
+
+### Rebuilding merchant memory
+
 Rebuild merchant memory from current Transactions (and claim-only Jev applies). Dry-run unless `--apply` is passed:
 
 ```bash
