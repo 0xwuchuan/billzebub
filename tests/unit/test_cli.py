@@ -299,10 +299,42 @@ def test_apple_wallet_replay_failed_cli_prints_counts_only(
         "would_create=2",
         "would_match=1",
         "duplicate=1",
-        "would_ignore.zero_amount=1",
+        "would_ignore.blank_test_run=0",
     ]
+    assert "would_ignore.zero_amount=1" in lines
     assert "still_rejected.invalid_amount=1" in lines
     assert ("created=2" in lines) is (flag == "--apply")
+
+
+def test_apple_wallet_replay_failed_cli_prints_every_known_key_including_zeros(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr(
+        cli,
+        "Settings",
+        lambda: Settings(
+            artifact_root=tmp_path / "artifacts",
+            apple_wallet_timezone="Asia/Singapore",
+        ),
+    )
+    monkeypatch.setattr(cli, "Database", FakeDatabase)
+    monkeypatch.setattr(cli, "AppleWalletIngestion", FakeReplayIngestion)
+
+    cli.main(["apple-wallet", "replay-failed", "--dry-run"])
+
+    lines = capsys.readouterr().out.splitlines()
+    ignored = [line for line in lines if line.startswith("would_ignore.")]
+    rejected = [line for line in lines if line.startswith("still_rejected.")]
+    assert ignored == sorted(ignored)
+    assert rejected == sorted(rejected)
+    assert "would_ignore.zero_amount=1" in ignored
+    assert "would_ignore.probe=0" in ignored
+    assert "still_rejected.invalid_amount=1" in rejected
+    assert "still_rejected.unmapped_card=0" in rejected
+    assert len(ignored) == 7
+    assert len(rejected) == 12
 
 
 class FakeImportCatalog:

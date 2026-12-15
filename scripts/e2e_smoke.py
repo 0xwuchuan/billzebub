@@ -87,6 +87,21 @@ class RequestBudget:
         self._sent.append(now)
 
 
+def is_provisional(item: dict[str, Any]) -> bool:
+    """A provisional Shortcut claim has no Transaction row; the list API shows it with posted 0.
+
+    Confirmed Transactions always have a nonzero Posted Amount (database constraint), so a
+    zero posted amount identifies a claim-only row, which categorizing cannot target.
+    """
+    amount = item.get("posted_amount")
+    if not isinstance(amount, dict):
+        return True
+    try:
+        return float(amount["amount"]) == 0
+    except (KeyError, TypeError, ValueError):
+        return True
+
+
 def server_time_ms(headers: Any) -> float | None:
     """Server time from the Server-Timing header, which excludes the network round trip."""
     value = headers.get("Server-Timing") if headers is not None else None
@@ -232,7 +247,8 @@ class Smoke:
             (
                 item
                 for item in page["items"]
-                if item["kind"] == "expense"
+                if not is_provisional(item)
+                and item["kind"] == "expense"
                 and not item["reviews"]
                 and len(item["category_splits"]) == 1
                 and item["category_splits"][0]["name"] != "Uncategorized"

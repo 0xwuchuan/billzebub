@@ -53,7 +53,7 @@ from billzebub.financial_accounts import (
     FinancialAccountSetupError,
     StatementAdapterRecord,
 )
-from billzebub.financial_history import TransactionKind
+from billzebub.financial_history import FinancialHistoryError, TransactionKind
 from billzebub.identity import IdentityError, OwnerIdentity, resolve_owner
 from billzebub.imports import (
     ImportCatalog,
@@ -1857,6 +1857,10 @@ def create_app(
             transaction = workspace.get_transaction(transaction_id)
         except OwnerTransactionActionError as error:
             raise _owner_transaction_action_problem(error) from error
+        except FinancialHistoryError as error:
+            if str(error) != "Transaction was not found":
+                raise
+            raise _missing_categorize_target(workspace, transaction_id) from error
         except OwnerWorkspaceError as error:
             raise _owner_workspace_problem(error) from error
         return _owner_response(
@@ -2682,6 +2686,25 @@ def _owner_workspace_problem(error: OwnerWorkspaceError) -> ProblemError:
         status.HTTP_400_BAD_REQUEST,
         "owner_workspace_request_invalid",
         "Owner workspace request invalid",
+    )
+
+
+def _missing_categorize_target(workspace: OwnerWorkspaceRuntime, target_id: UUID) -> ProblemError:
+    """404 when nothing has this id; 409 when it is a provisional Claim, not a Transaction."""
+    try:
+        found = workspace.get_transaction(target_id)
+    except OwnerWorkspaceError:
+        found = None
+    if found is not None:
+        return ProblemError(
+            status.HTTP_409_CONFLICT,
+            "transaction_provisional",
+            "Provisional Shortcut claim is not a Transaction yet",
+        )
+    return ProblemError(
+        status.HTTP_404_NOT_FOUND,
+        "transaction_not_found",
+        "Transaction not found",
     )
 
 
