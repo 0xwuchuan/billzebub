@@ -12,7 +12,11 @@ from zoneinfo import ZoneInfo
 from alembic import command
 from alembic.config import Config
 
-from billzebub.apple_wallet import AppleWalletIngestion
+from billzebub.apple_wallet import (
+    REPLAY_IGNORE_REASONS,
+    REPLAY_REJECT_CODES,
+    AppleWalletIngestion,
+)
 from billzebub.apple_wallet_probe import AppleWalletProbeError, import_probe_captures
 from billzebub.artifact_capture import ArtifactCapture
 from billzebub.artifacts import ArtifactStoreError, ContentAddressedStore
@@ -492,10 +496,10 @@ def main(argv: Sequence[str] | None = None) -> None:
             print(f"would_create={report.would_create}")
             print(f"would_match={report.would_match}")
             print(f"duplicate={report.duplicate}")
-            for reason, count in report.would_ignore.items():
-                print(f"would_ignore.{reason}={count}")
-            for code, count in report.still_rejected.items():
-                print(f"still_rejected.{code}={count}")
+            for reason in sorted({*REPLAY_IGNORE_REASONS, *report.would_ignore}):
+                print(f"would_ignore.{reason}={report.would_ignore.get(reason, 0)}")
+            for code in sorted({*REPLAY_REJECT_CODES, *report.still_rejected}):
+                print(f"still_rejected.{code}={report.still_rejected.get(code, 0)}")
             if report.applied:
                 print(f"created={report.created}")
                 print(f"ignored={report.ignored}")

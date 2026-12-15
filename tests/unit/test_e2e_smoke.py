@@ -59,6 +59,7 @@ class _FakeServer(Smoke):
         fail_on_put: int | None = None,
         slow_ms: float = 20.0,
         honors_marker: bool = True,
+        provisional_first: bool = False,
     ) -> None:
         super().__init__("http://fake", "t")
         self.category = "cat-original"
@@ -67,6 +68,7 @@ class _FakeServer(Smoke):
         self.fail_on_put = fail_on_put
         self.slow_ms = slow_ms
         self.honors_marker = honors_marker
+        self.provisional_first = provisional_first
 
     def request(
         self,
@@ -80,13 +82,27 @@ class _FakeServer(Smoke):
         etag = f'"transaction:tx:v{self.version}"'
         body = {"id": "tx", "category_splits": [{"id": self.category, "name": "Groceries"}]}
         if path == "/api/v1/transactions":
-            item = {**body, "kind": "expense", "reviews": []}
-            return 200, {"items": [item]}, {}
+            item = {
+                **body,
+                "kind": "expense",
+                "reviews": [],
+                "posted_amount": {"amount": "-12.34", "currency": "SGD"},
+            }
+            provisional = {
+                "id": "claim-provisional",
+                "kind": "expense",
+                "reviews": [],
+                "posted_amount": {"amount": "0", "currency": "SGD"},
+                "category_splits": [{"id": "cat-original", "name": "Groceries"}],
+            }
+            items = [provisional, item] if self.provisional_first else [item]
+            return 200, {"items": items}, {}
         if method == "GET":
             return 200, body, {"ETag": etag}
         assert headers is not None
         assert headers["If-Match"] == etag
         assert payload is not None
+        assert "/claim-provisional/" not in path
         marked = headers.get("X-Billzebub-Smoke") == "1"
         self.puts.append((payload["category_id"], marked))
         if self.fail_on_put == len(self.puts):
@@ -153,3 +169,26 @@ def test_categorize_latency_fails_when_server_time_exceeds_the_budget() -> None:
         smoke.categorize_latency()
 
     assert smoke.category == "cat-original"
+
+
+def test_categorize_latency_skips_provisional_claims() -> None:
+    smoke = _FakeServer(provisional_first=True)
+
+    smoke.categorize_latency()
+
+    assert len(smoke.puts) == e2e_smoke.CATEGORIZE_SAMPLES
+
+
+@pytest.mark.parametrize(
+    ("item", "expected"),
+    [
+        ({"posted_amount": {"amount": "0", "currency": "SGD"}}, True),
+        ({"posted_amount": {"amount": "0.00", "currency": "SGD"}}, True),
+        ({"posted_amount": {"amount": "-12.34", "currency": "SGD"}}, False),
+        ({}, True),
+    ],
+)
+def test_is_provisional_uses_the_zero_posted_amount(
+    item: dict[str, object], expected: bool
+) -> None:
+    assert e2e_smoke.is_provisional(item) is expected

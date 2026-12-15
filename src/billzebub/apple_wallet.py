@@ -111,6 +111,32 @@ class _Decision:
     account_id: UUID | None = None
 
 
+# Every reason and code replay-failed can report, so the CLI can print zero counts too.
+REPLAY_IGNORE_REASONS = (
+    "blank_test_run",
+    "empty_body",
+    "empty_json",
+    "foreign_currency",
+    "negative_amount",
+    "probe",
+    "zero_amount",
+)
+REPLAY_REJECT_CODES = (
+    "ambiguous_amount",
+    "ambiguous_paylah_account",
+    "invalid_amount",
+    "invalid_card_label",
+    "invalid_json",
+    "invalid_occurrence_time",
+    "invalid_payload_shape",
+    "invalid_payload_values",
+    "missing_paylah_account",
+    "unmapped_card",
+    "unsupported_schema_version",
+    "unsupported_source",
+)
+
+
 @dataclass(frozen=True, slots=True)
 class ReplayReport:
     """Counts only; never payload values."""

@@ -62,7 +62,8 @@ failure. The request pacer holds the run to 90 requests per minute, under the de
 120 requests/minute bucket that browser sessions share; avoid simultaneous runs with
 the same token.
 
-The categorize check picks one singly categorized expense with no open Review and
+The categorize check skips provisional Shortcut claims (listed with a posted amount of 0,
+since they have no Transaction row yet), then picks one singly categorized expense with no open Review and
 re-applies its current Category three times with the `X-Billzebub-Smoke: 1` header. The
 server accepts that header only from a bearer API token, and only when the Category
 would not change; it records each Correction with `source=smoke`, leaves merchant
