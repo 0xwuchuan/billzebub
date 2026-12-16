@@ -74,6 +74,7 @@ from billzebub.owner_workspace import OwnerWorkspace, OwnerWorkspaceError
 from billzebub.payment_api import AccountPatch, patch_account, push_router
 from billzebub.persistence.database import Database
 from billzebub.persistence.models import AuditActorKind, FinancialAccountKind
+from billzebub.phase_timing import phase
 from billzebub.recurrings import (
     RecurringConflictError,
     RecurringCreate,
@@ -1844,17 +1845,21 @@ def create_app(
         expected_version = _expected_version(if_match, transaction_id)
         smoke = _smoke_marker(request)
         try:
-            actions.categorize(
-                OwnerCategorizationCommand(
-                    transaction_id=transaction_id,
-                    expected_version=expected_version,
-                    category_id=payload.category_id,
-                    actor_id=actors.resolve(identity),
-                    memory_refresh=MemoryRefresh.DEFER,
-                    smoke=smoke,
+            with phase("actor"):
+                actor_id = actors.resolve(identity)
+            with phase("write"):
+                actions.categorize(
+                    OwnerCategorizationCommand(
+                        transaction_id=transaction_id,
+                        expected_version=expected_version,
+                        category_id=payload.category_id,
+                        actor_id=actor_id,
+                        memory_refresh=MemoryRefresh.DEFER,
+                        smoke=smoke,
+                    )
                 )
-            )
-            transaction = workspace.get_transaction(transaction_id)
+            with phase("read"):
+                transaction = workspace.get_transaction(transaction_id)
         except OwnerTransactionActionError as error:
             raise _owner_transaction_action_problem(error) from error
         except FinancialHistoryError as error:
@@ -1863,10 +1868,11 @@ def create_app(
             raise _missing_categorize_target(workspace, transaction_id) from error
         except OwnerWorkspaceError as error:
             raise _owner_workspace_problem(error) from error
-        return _owner_response(
-            _owner_transaction(transaction),
-            etag=_transaction_etag(transaction),
-        )
+        with phase("serialize"):
+            return _owner_response(
+                _owner_transaction(transaction),
+                etag=_transaction_etag(transaction),
+            )
 
     @app.get("/api/v1/recurrings", tags=["recurrings"], response_model=RecurringSeriesPageWire)
     def list_recurrings(
