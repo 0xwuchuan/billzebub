@@ -9,6 +9,8 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from billzebub.phase_timing import format_phases, start_phases
+
 logger = logging.getLogger("billzebub.request")
 _QUIET_PREFIXES = ("/health",)
 
@@ -20,6 +22,14 @@ class RequestTimingMiddleware:
     or bodies), so ids and credentials cannot reach the log. The same duration up to
     the first response byte is exposed as `Server-Timing: app;dur=…` so clients can
     separate server time from network round trip.
+
+    Requests that record phases add them after app: auth (token lookup and its
+    commit), actor (owner audit actor upsert), write (the categorize transaction),
+    read (response read-back), serialize (JSON encoding), sql (time inside cursor
+    execution), commit (COMMIT round trips) and db_checkout (pool checkout, pre-ping
+    and rollback on return). Phase entries overlap: sql and commit are contained in
+    auth, actor, write and read.
+
     """
 
     def __init__(self, app: ASGIApp) -> None:
@@ -31,6 +41,7 @@ class RequestTimingMiddleware:
             return
         started = time.perf_counter()
         status = 0
+        phases = start_phases()
 
         async def timed_send(message: Message) -> None:
             nonlocal status
@@ -38,7 +49,8 @@ class RequestTimingMiddleware:
                 status = int(message["status"])
                 elapsed_ms = (time.perf_counter() - started) * 1000
                 headers = list(message.get("headers", []))
-                headers.append((b"server-timing", f"app;dur={elapsed_ms:.1f}".encode()))
+                timing = f"app;dur={elapsed_ms:.1f}{format_phases(phases)}"
+                headers.append((b"server-timing", timing.encode()))
                 message = {**message, "headers": headers}
             await send(message)
 

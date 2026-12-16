@@ -23,6 +23,7 @@ from uuid6 import uuid7
 from billzebub.config import Settings
 from billzebub.persistence.database import Database
 from billzebub.persistence.models import ApiToken, ApiTokenSession
+from billzebub.phase_timing import phase
 
 
 class ApiTokenScope(StrEnum):
@@ -189,6 +190,10 @@ class ApiTokenManager:
             return True
 
     def authenticate(self, plaintext: str, client_ip: str) -> ApiTokenPrincipal:
+        with phase("auth"):
+            return self._authenticate(plaintext, client_ip)
+
+    def _authenticate(self, plaintext: str, client_ip: str) -> ApiTokenPrincipal:
         match = re.fullmatch(r"bzp_v1_([0-9a-f]{12})_[A-Za-z0-9_-]{43}", plaintext)
         if match is None:
             raise ApiTokenAuthenticationError("invalid API credential")
@@ -228,6 +233,10 @@ class ApiTokenManager:
             return cookie, expires_at
 
     def authenticate_session(self, cookie_value: str, client_ip: str) -> ApiTokenPrincipal:
+        with phase("auth"):
+            return self._authenticate_session(cookie_value, client_ip)
+
+    def _authenticate_session(self, cookie_value: str, client_ip: str) -> ApiTokenPrincipal:
         if re.fullmatch(r"[A-Za-z0-9_-]{43}", cookie_value) is None:
             raise ApiTokenAuthenticationError("invalid API credential")
         with self._database.transaction() as session:

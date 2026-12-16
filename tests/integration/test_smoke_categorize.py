@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from datetime import UTC, date, datetime
 from pathlib import Path
 from uuid import UUID
@@ -307,3 +308,48 @@ def test_smoke_write_cannot_change_the_category_directly(
     assert (
         FinancialHistory(database).get(transaction_id).category_splits[0].category_id == groceries
     )
+
+
+_PHASE = re.compile(r"(?:^|, )([a-z_]+);dur=(\d+\.\d)")
+
+
+@pytest.mark.integration
+def test_categorize_reports_server_timing_phases(
+    database: Database,
+    tmp_path: Path,
+    evidence: tuple[UUID, UUID, UUID],
+) -> None:
+    groceries = CategoryCatalog(database).create("Groceries").id
+    transaction_id = _confirm(database, evidence, "SPOTIFY SG")
+    OwnerTransactionActions(database).categorize(
+        OwnerCategorizationCommand(
+            transaction_id=transaction_id,
+            expected_version=1,
+            category_id=groceries,
+            actor_id=_owner(database),
+        )
+    )
+    bearer = _bearer(database)
+    path = f"/api/v1/transactions/{transaction_id}"
+
+    with _app(database, tmp_path) as client:
+        etag = client.get(path, headers=bearer).headers["ETag"]
+        detail = client.get(path, headers=bearer)
+        smoke = client.put(
+            path + "/category",
+            headers={**bearer, "If-Match": etag, "X-Billzebub-Smoke": "1"},
+            json={"category_id": str(groceries)},
+        )
+
+    assert smoke.status_code == 200
+    timing = smoke.headers["server-timing"]
+    phases = {name: float(value) for name, value in _PHASE.findall(timing)}
+    assert next(iter(phases)) == "app"
+    assert {"auth", "actor", "write", "read", "serialize", "sql", "commit"} <= phases.keys()
+    parts = phases["auth"] + phases["actor"] + phases["write"] + phases["read"]
+    assert parts <= phases["app"] + 0.5
+    assert phases["sql"] + phases["commit"] <= parts + 0.5
+    assert str(transaction_id) not in timing
+    # Other bearer routes show auth and DB time, but no categorize handler phases.
+    assert "auth;dur=" in detail.headers["server-timing"]
+    assert "write;dur=" not in detail.headers["server-timing"]
