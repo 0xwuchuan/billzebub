@@ -242,6 +242,13 @@ def _is_opaque_charge_ref(token: str) -> bool:
     return any(character.isalpha() for character in token) and digit_count >= 3
 
 
+def _wallet_side(value: str) -> str:
+    """Casefold and collapse whitespace, keeping digits and every other token."""
+    return " ".join(
+        unicodedata.normalize("NFKD", value).encode("ascii", "ignore").decode().casefold().split()
+    )
+
+
 def normalize_counterparty(value: str) -> str:
     """Fold a merchant label into the cluster and match key.
 
@@ -261,14 +268,12 @@ def normalize_counterparty(value: str) -> str:
     ]
     # Apple Wallet Claims store "merchant — name". When both fields carry the
     # same merchant ("TADA — TADA") the key doubles it ("tada tada") and misses
-    # the statement form ("tada"). Keep one copy when both sides agree.
+    # the statement form ("tada"). Keep one copy only when both sides are the
+    # same text, compared before digit tokens are dropped, so "Shop — Shop 2"
+    # stays distinct from "Shop".
     merchant, separator, name = value.partition(_WALLET_SEPARATOR)
-    if (
-        separator
-        and merchant.strip()
-        and normalize_counterparty(merchant) == (normalize_counterparty(name))
-    ):
-        tokens = tokens[: len(tokens) // 2] if len(tokens) % 2 == 0 else tokens
+    if separator and merchant.strip() and _wallet_side(merchant) == _wallet_side(name):
+        return normalize_counterparty(merchant)
     return " ".join(tokens)[:300]
 
 

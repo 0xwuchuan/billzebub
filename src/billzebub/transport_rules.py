@@ -1,14 +1,13 @@
 """Deterministic Singapore transport rules, checked after merchant memory and before Jev.
 
 Each rule matches whole tokens of ``normalize_counterparty(counterparty)``.
-Grab matches rides only: a Grab label that also names a non-ride Grab service
-(GrabFood, GrabMart, GrabExpress, and similar) never matches.
+Merchants that also run non-ride businesses use allowlists: Grab matches only
+explicit ride forms (a bare "GRAB" does not), ComfortDelGro only taxi/cab forms,
+Zig only the exact merchant "zig", and SMRT only when it is not SMRT Retail.
 """
 
 from __future__ import annotations
 
-import re
-import unicodedata
 from collections.abc import Sequence
 from dataclasses import dataclass
 from uuid import UUID
@@ -29,69 +28,36 @@ _PUBLIC_CHILDREN = frozenset(
     {"public transport", "public transit", "transit", "mrt bus", "mrt and bus"}
 )
 
+# Grab ride forms. Anything else that mentions Grab (Pay, Food, Mart, Rentals,
+# Insure, for Business, a bare "GRAB") is not treated as a ride.
+_GRAB_RIDE_TOKENS = frozenset({"grabcar", "grabtaxi", "grabhitch", "grabrentals"}) - {"grabrentals"}
+_GRAB_RIDE_WORDS = frozenset({"ride", "rides", "transport", "car", "taxi", "taxis", "hitch"})
+_GRAB_NON_RIDE_WORDS = frozenset(
+    {
+        "pay",
+        "food",
+        "mart",
+        "express",
+        "rentals",
+        "rental",
+        "insure",
+        "insurance",
+        "business",
+        "gifts",
+        "kitchen",
+        "delivery",
+    }
+)
+_TAXI_WORDS = frozenset({"taxi", "taxis", "cab", "cabs"})
+_CDG_NON_TAXI_WORDS = frozenset(
+    {"driving", "engineering", "rent", "rental", "rentacar", "inspection", "automotive"}
+)
+
 
 @dataclass(frozen=True, slots=True)
 class TransportRule:
     rule_id: str
     group: str
-    any_tokens: frozenset[str] = frozenset()
-    all_tokens: frozenset[str] = frozenset()
-    phrases: tuple[tuple[str, ...], ...] = ()
-
-
-# Non-ride Grab services. Checked on the raw label too, because the normalizer
-# drops one-letter tokens and noise words.
-GRAB_NON_RIDE_TOKENS = frozenset(
-    {
-        "grabfood",
-        "grabmart",
-        "grabexpress",
-        "grabpay",
-        "grabgifts",
-        "grabkitchen",
-        "grabforbusiness",
-        "food",
-        "mart",
-        "express",
-        "gifts",
-        "kitchen",
-        "delivery",
-        "deliveries",
-        "groceries",
-        "grocery",
-        "parcel",
-        "topup",
-    }
-)
-_GRAB_NON_RIDE_PAIRS = frozenset({("top", "up")})
-
-TRANSPORT_RULES: tuple[TransportRule, ...] = (
-    TransportRule("tada", RIDESHARE, any_tokens=frozenset({"tada"})),
-    TransportRule("grab_ride", RIDESHARE, any_tokens=frozenset({"grab"})),
-    TransportRule("gojek", RIDESHARE, any_tokens=frozenset({"gojek"})),
-    TransportRule(
-        "comfortdelgro",
-        RIDESHARE,
-        any_tokens=frozenset({"comfortdelgro", "cdg"}),
-        phrases=(("comfort", "delgro"),),
-    ),
-    TransportRule("zig", RIDESHARE, any_tokens=frozenset({"zig"})),
-    TransportRule("ryde", RIDESHARE, any_tokens=frozenset({"ryde"})),
-    TransportRule("simplygo", PUBLIC_TRANSPORT, any_tokens=frozenset({"simplygo"})),
-    TransportRule("smrt", PUBLIC_TRANSPORT, any_tokens=frozenset({"smrt"})),
-    TransportRule("sbs_transit", PUBLIC_TRANSPORT, all_tokens=frozenset({"sbs", "transit"})),
-    TransportRule(
-        "transitlink",
-        PUBLIC_TRANSPORT,
-        any_tokens=frozenset({"transitlink"}),
-        phrases=(("transit", "link"),),
-    ),
-)
-
-
-def _raw_tokens(value: str) -> list[str]:
-    folded = unicodedata.normalize("NFKD", value).encode("ascii", "ignore").decode().casefold()
-    return re.findall(r"[a-z0-9]+", folded)
 
 
 def _contains_phrase(tokens: Sequence[str], phrase: tuple[str, ...]) -> bool:
@@ -99,34 +65,56 @@ def _contains_phrase(tokens: Sequence[str], phrase: tuple[str, ...]) -> bool:
     return any(tuple(tokens[i : i + size]) == phrase for i in range(len(tokens) - size + 1))
 
 
-def grab_is_non_ride(counterparty: str) -> bool:
-    raw = _raw_tokens(counterparty)
-    if any(token in GRAB_NON_RIDE_TOKENS for token in raw):
+def _grab_ride(tokens: Sequence[str]) -> bool:
+    words = set(tokens)
+    if not ({"grab"} & words or _GRAB_RIDE_TOKENS & words):
+        return False
+    if words & _GRAB_NON_RIDE_WORDS:
+        return False
+    if _GRAB_RIDE_TOKENS & words:
         return True
-    return any(_contains_phrase(raw, pair) for pair in _GRAB_NON_RIDE_PAIRS)
+    return bool(words & _GRAB_RIDE_WORDS)
 
 
-def _matches(rule: TransportRule, tokens: Sequence[str]) -> bool:
-    token_set = set(tokens)
-    if rule.any_tokens & token_set:
-        return True
-    if rule.all_tokens and rule.all_tokens <= token_set:
-        return True
-    return any(_contains_phrase(tokens, phrase) for phrase in rule.phrases)
+def _cdg_taxi(tokens: Sequence[str]) -> bool:
+    words = set(tokens)
+    is_cdg = bool(words & {"comfortdelgro", "cdg"}) or _contains_phrase(
+        tokens, ("comfort", "delgro")
+    )
+    if not is_cdg or words & _CDG_NON_TAXI_WORDS:
+        return False
+    return bool(words & _TAXI_WORDS)
 
 
 def match_transport_rule(counterparty: str) -> TransportRule | None:
-    """The first transport rule whose tokens appear in the normalized Counterparty."""
+    """The transport rule for this Counterparty, or None."""
     key = normalize_counterparty(counterparty)
     if not key:
         return None
     tokens = key.split()
-    for rule in TRANSPORT_RULES:
-        if not _matches(rule, tokens):
-            continue
-        if rule.rule_id == "grab_ride" and grab_is_non_ride(counterparty):
-            return None
-        return rule
+    words = set(tokens)
+    if "tada" in words:
+        return TransportRule("tada", RIDESHARE)
+    if _grab_ride(tokens):
+        return TransportRule("grab_ride", RIDESHARE)
+    if "gojek" in words:
+        return TransportRule("gojek", RIDESHARE)
+    if _cdg_taxi(tokens):
+        return TransportRule("comfortdelgro", RIDESHARE)
+    if key == "zig":
+        return TransportRule("zig", RIDESHARE)
+    if "ryde" in words:
+        return TransportRule("ryde", RIDESHARE)
+    if "smrt" in words and words & _TAXI_WORDS:
+        return TransportRule("smrt_taxi", RIDESHARE)
+    if "simplygo" in words or _contains_phrase(tokens, ("simply", "go")):
+        return TransportRule("simplygo", PUBLIC_TRANSPORT)
+    if "smrt" in words and "retail" not in words:
+        return TransportRule("smrt", PUBLIC_TRANSPORT)
+    if {"sbs", "transit"} <= words:
+        return TransportRule("sbs_transit", PUBLIC_TRANSPORT)
+    if "transitlink" in words or _contains_phrase(tokens, ("transit", "link")):
+        return TransportRule("transitlink", PUBLIC_TRANSPORT)
     return None
 
 

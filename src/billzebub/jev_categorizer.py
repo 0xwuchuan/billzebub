@@ -741,6 +741,8 @@ class JevCategorizer:
         snapshot: TransactionSnapshot,
     ) -> TransactionSnapshot | None:
         """Apply a deterministic SG transport rule and record the hit for audit."""
+        if is_memory_excluded(session, snapshot.id):
+            return None
         target = self._transport_target(session, snapshot.counterparty)
         if target is None:
             return None

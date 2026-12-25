@@ -19,7 +19,7 @@ from billzebub.identity import OwnerIdentity
 from billzebub.jev import JevCategory, JevSubject, Proposal, jev_state
 from billzebub.jev_categorizer import JevCategorizer
 from billzebub.jev_context import derived_for_transaction, similar_confirmed
-from billzebub.merchant_memory import refresh_merchant_memory
+from billzebub.merchant_memory import refresh_merchant_memory, remember_exclusion
 from billzebub.money import Money
 from billzebub.owner_actors import OwnerActors
 from billzebub.owner_transaction_actions import OwnerCategorizationCommand, OwnerTransactionActions
@@ -312,7 +312,11 @@ def test_wallet_tada_claim_finds_statement_merchant_memory(database: Database) -
     assert proposer.subjects == []
 
 
-def test_legacy_doubled_memory_key_still_matches(database: Database) -> None:
+def test_legacy_doubled_memory_key_is_not_consulted(database: Database) -> None:
+    """The doubled-key fallback was dropped: an old "tada tada" row no longer matches "tada".
+
+    With no Transport category the rule cannot apply either, so the spend reaches Jev.
+    """
     catalog = CategoryCatalog(database)
     rides = catalog.create("Ride hailing memory")
     with database.transaction() as session:
@@ -326,12 +330,71 @@ def test_legacy_doubled_memory_key_still_matches(database: Database) -> None:
                 updated_at=datetime.now(UTC),
             )
         )
+        session.add(
+            MerchantCategoryMemory(
+                id=uuid7(),
+                normalized_key="shop shop",
+                category_id=rides.id,
+                source="owner",
+                created_at=datetime.now(UTC),
+                updated_at=datetime.now(UTC),
+            )
+        )
     evidence = _evidence(database)
     later = _statement_expense(database, evidence, "TADA")
+    shop = _statement_expense(database, evidence, "Shop", day=date(2026, 3, 8))
     proposer = _RecordingProposer()
     JevCategorizer(database, proposer).categorize_transaction(later)
-    assert proposer.subjects == []
-    assert FinancialHistory(database).get(later).category_splits[0].category_id == rides.id
+    JevCategorizer(database, proposer).categorize_transaction(shop)
+    assert [subject.counterparty for subject in proposer.subjects] == ["TADA", "Shop"]
+    assert _category_name(database, later) == "Uncategorized"
+    assert _category_name(database, shop) == "Uncategorized"
+
+
+def test_owner_excluded_transaction_skips_the_transport_rule(database: Database) -> None:
+    _transport_tree(database)
+    evidence = _evidence(database)
+    excluded = _statement_expense(database, evidence, "TADA")
+    kept = _statement_expense(database, evidence, "TADA", day=date(2026, 3, 8))
+    with database.transaction() as session:
+        remember_exclusion(session, excluded, "tada")
+    proposer = _RecordingProposer()
+    JevCategorizer(database, proposer).categorize_transaction(excluded)
+    assert [subject.counterparty for subject in proposer.subjects] == ["TADA"]
+    assert _category_name(database, excluded) == "Uncategorized"
+    assert all(not row.model.startswith("sg_transport_rule") for row in _attempts(database))
+    JevCategorizer(database, proposer).categorize_transaction(kept)
+    assert _category_name(database, kept) == "Transport"
+
+
+def test_same_merchant_examples_outrank_unrelated_owner_examples(database: Database) -> None:
+    ids = _transport_tree(database)
+    evidence = _evidence(database)
+    # Nine unrelated owner-confirmed spends would fill the list of 8 on their own.
+    for index in range(9):
+        other = _statement_expense(
+            database,
+            evidence,
+            f"Synthetic Unrelated {chr(ord('A') + index)}",
+            day=date(2026, 2, 1 + index),
+        )
+        _owner_categorize(database, other, ids["Dining"])
+    same = _statement_expense(database, evidence, "Synthetic Kopi", day=date(2026, 3, 2))
+    JevCategorizer(
+        database, _RecordingProposer(ids["Transport"], "Transport")
+    ).categorize_transaction(same)
+    subject = JevSubject(
+        counterparty="Synthetic Kopi",
+        amount="-5.00",
+        currency="SGD",
+        effective_date="2026-03-09",
+        kind="expense",
+    )
+    with database.transaction() as session:
+        examples = similar_confirmed(session, subject)
+    assert len(examples) == 8
+    assert examples[0].normalized_counterparty == "synthetic kopi"
+    assert examples[0].source == "jev_applied"
 
 
 def test_owner_confirmed_examples_rank_first_and_drop_same_merchant_jev_examples(

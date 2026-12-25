@@ -138,9 +138,18 @@ def _rank(
         candidate_kind=candidate.kind,
         candidate_amount=candidate.amount,
     )
-    # Owner-confirmed examples rank ahead of unlabelled ones, and those ahead of
-    # examples decided only by Jev. Similarity orders examples within a label.
-    return (-_SOURCE_ORDER.get(candidate.source, 1), *score, candidate.effective_date)
+    # Same-merchant examples come first, so unrelated owner examples cannot push
+    # them out of the limit. Within each group, owner_confirmed ranks ahead of
+    # unlabelled examples, and those ahead of examples decided only by Jev.
+    same_merchant, overlap, same_kind, amount_gap = score
+    return (
+        same_merchant,
+        -_SOURCE_ORDER.get(candidate.source, 1),
+        overlap,
+        same_kind,
+        amount_gap,
+        candidate.effective_date,
+    )
 
 
 def _candidates(session: Session, exclude_transaction_id: UUID | None) -> list[_Candidate]:

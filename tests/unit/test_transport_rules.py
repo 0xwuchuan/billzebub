@@ -13,14 +13,25 @@ from billzebub.transport_rules import match_transport_rule, resolve_transport_ca
         ("TADA", "tada"),
         ("TADA — TADA", "tada"),
         ("TADA MOBILITY PTE. LTD. SINGAPORE SG", "tada"),
-        ("Grab", "grab_ride"),
-        ("Grab — Grab", "grab_ride"),
         ("GRAB* RIDES SINGAPORE SG", "grab_ride"),
+        ("GRAB* RIDE", "grab_ride"),
+        ("GRAB* TRANSPORT", "grab_ride"),
+        ("GRAB* CAR", "grab_ride"),
+        ("GRAB* TAXI", "grab_ride"),
+        ("GRABCAR", "grab_ride"),
+        ("GRABTAXI", "grab_ride"),
+        ("GrabHitch", "grab_ride"),
+        ("Grab — GrabCar", "grab_ride"),
         ("GOJEK", "gojek"),
-        ("ComfortDelGro", "comfortdelgro"),
         ("Comfort DelGro Taxi", "comfortdelgro"),
-        ("CDG", "comfortdelgro"),
+        ("ComfortDelGro Taxi", "comfortdelgro"),
+        ("CDG Taxi", "comfortdelgro"),
+        ("Comfort DelGro Cab", "comfortdelgro"),
         ("Zig", "zig"),
+        ("ZIG — ZIG", "zig"),
+        ("SMRT TAXIS", "smrt_taxi"),
+        ("SIMPLY GO", "simplygo"),
+        ("SIMPLY GO PTE LTD", "simplygo"),
         ("Ryde", "ryde"),
         ("SimplyGo", "simplygo"),
         ("SMRT", "smrt"),
@@ -46,6 +57,24 @@ def test_sg_transport_merchants_match_a_rule(counterparty: str, rule_id: str) ->
         "GrabExpress",
         "Grab Pay top up",
         "GrabGifts",
+        "Grab",
+        "Grab — Grab",
+        "GRAB SINGAPORE SG",
+        "Grab Pay",
+        "GRAB* PAY SINGAPORE",
+        "Grab Rentals",
+        "Grab Insure",
+        "Grab for Business",
+        "GRAB* RIDE PAY",
+        "ComfortDelGro",
+        "CDG",
+        "ComfortDelGro Driving Centre",
+        "CDG Engineering",
+        "ComfortDelGro Rent-A-Car",
+        "ZIG ZAG CAFE",
+        "Zig Zag",
+        "SMRT RETAIL",
+        "SMRT Retail Pte Ltd",
         "Synthetic Grocer",
         "SBS",
         "Transit",
@@ -58,6 +87,9 @@ def test_non_ride_grab_and_unrelated_merchants_do_not_match(counterparty: str) -
 def test_wallet_doubled_merchant_matches_the_statement_key() -> None:
     assert normalize_counterparty("TADA — TADA") == normalize_counterparty("TADA") == "tada"
     assert normalize_counterparty("TADA — Ride") == "tada ride"
+    assert normalize_counterparty("Shop — Shop 2") == "shop shop"
+    assert normalize_counterparty("Shop — Shop 2") != normalize_counterparty("Shop")
+    assert normalize_counterparty("Shop 2 — Shop 2") == "shop"
     assert normalize_counterparty("AMZNPRIME* AMZNPRIME") == "amznprime amznprime"
 
 
@@ -87,6 +119,17 @@ def test_rule_maps_to_transport_child_when_the_tree_has_one() -> None:
     assert ride_target.category_name == "Transport > Taxi/Rideshare"
     assert public_target is not None
     assert public_target.category_id == public.id
+
+
+def test_smrt_taxis_maps_to_rideshare_child_not_public_transport() -> None:
+    transport = _category("Transport")
+    rides = _category("Taxi/Rideshare", transport)
+    public = _category("Public transport", transport)
+    smrt_taxi = match_transport_rule("SMRT TAXIS")
+    assert smrt_taxi is not None
+    target = resolve_transport_category(smrt_taxi, (transport, rides, public))
+    assert target is not None
+    assert target.category_id == rides.id
 
 
 def test_rule_maps_to_transport_itself_without_children_and_skips_without_transport() -> None:
