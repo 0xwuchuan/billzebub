@@ -2,7 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 
 const SHOTS = process.env.SLICE3_SHOTS_DIR ?? "";
 const TURNSTILE_STUB =
-  'window.turnstile = {\n  render: function (el, opts) {\n    el.textContent = "Verified (Turnstile)";\n    setTimeout(function () { if (opts && opts.callback) opts.callback("e2e-turnstile-token"); }, 20);\n    return "w1";\n  },\n  reset: function () {}\n};';
+  'window.__tsCount = 0;\n  window.turnstile = {\n  render: function (el, opts) {\n    el.textContent = "Verified (Turnstile)";\n    window.__tsOpts = opts;\n    setTimeout(function () { window.__tsCount += 1; if (opts && opts.callback) opts.callback("e2e-turnstile-token-" + window.__tsCount); }, 20);\n    return "w1";\n  },\n  reset: function () {\n    var opts = window.__tsOpts;\n    setTimeout(function () { window.__tsCount += 1; if (opts && opts.callback) opts.callback("e2e-turnstile-token-" + window.__tsCount); }, 20);\n  }\n};';
 
 async function maybeShot(page: Page, name: string): Promise<void> {
   if (SHOTS) {
@@ -65,7 +65,7 @@ test("desktop /signin: default, error, loading, code step, wrong code, expired O
         status: 400,
         contentType: "application/json",
         body: JSON.stringify({
-          code: "wrong_code",
+          detail: "wrong_code",
           title: "That code didn't work. 4 tries left. Check the newest email.",
         }),
       });
@@ -75,7 +75,7 @@ test("desktop /signin: default, error, loading, code step, wrong code, expired O
       status: 400,
       contentType: "application/json",
       body: JSON.stringify({
-        code: "code_expired",
+        detail: "code_expired",
         title: "This code expired.",
       }),
     });
@@ -147,4 +147,56 @@ test("desktop app switcher opens via click and G S, filters, and closes on Esc",
   await expect(
     page.getByRole("combobox", { name: "Switch app" }),
   ).toBeVisible();
+});
+
+test("desktop /signin: disabled submit keeps full opacity, resend uses a fresh Turnstile token", async ({
+  page,
+}) => {
+  await setupSignInMocks(page);
+  const tokens: (string | null)[] = [];
+  await page.route("**/api/auth/signin/request-code", async (route) => {
+    const body = route.request().postDataJSON() as {
+      turnstile_token?: string | null;
+    };
+    tokens.push(body.turnstile_token ?? null);
+    if (tokens.length === 1) {
+      await new Promise<void>((resolve) => setTimeout(resolve, 800));
+    }
+    await route.fulfill({
+      status: 202,
+      contentType: "application/json",
+      body: JSON.stringify({
+        status: "check_email",
+        resend_in_s: tokens.length === 1 ? 1 : 30,
+        expires_in_s: 300,
+      }),
+    });
+  });
+  await page.goto("/signin");
+  await page.getByTestId("turnstile-widget").waitFor();
+  await page.waitForTimeout(100);
+  await page.getByLabel("Email").fill("owner@example.com");
+  await page.getByRole("button", { name: "Send code" }).click();
+  const sending = page.getByRole("button", { name: "Sending…" });
+  await expect(sending).toBeDisabled();
+  const style = await sending.evaluate((el) => {
+    const cs = getComputedStyle(el);
+    return { opacity: cs.opacity, background: cs.backgroundColor };
+  });
+  expect(style.opacity).toBe("1");
+  expect(style.background).toBe("rgb(18, 47, 44)");
+
+  await expect(
+    page.getByRole("heading", { name: "Check your email" }),
+  ).toBeVisible();
+  // Verify stays disabled until all 6 digits are entered.
+  await expect(page.getByRole("button", { name: "Verify" })).toBeDisabled();
+  const resend = page.getByRole("button", { name: "Resend code" });
+  await expect(resend).toBeVisible({ timeout: 5000 });
+  await page.waitForTimeout(100);
+  await resend.click();
+  await expect.poll(() => tokens.length).toBe(2);
+  expect(tokens[0]).toBeTruthy();
+  expect(tokens[1]).toBeTruthy();
+  expect(tokens[1]).not.toBe(tokens[0]);
 });

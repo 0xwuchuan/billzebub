@@ -2,7 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 
 const SHOTS = process.env.SLICE3_SHOTS_DIR ?? "";
 const TURNSTILE_STUB =
-  'window.turnstile = {\n  render: function (el, opts) {\n    el.textContent = "Verified (Turnstile)";\n    setTimeout(function () { if (opts && opts.callback) opts.callback("e2e-turnstile-token"); }, 20);\n    return "w1";\n  },\n  reset: function () {}\n};';
+  'window.__tsCount = 0;\n  window.turnstile = {\n  render: function (el, opts) {\n    el.textContent = "Verified (Turnstile)";\n    window.__tsOpts = opts;\n    setTimeout(function () { window.__tsCount += 1; if (opts && opts.callback) opts.callback("e2e-turnstile-token-" + window.__tsCount); }, 20);\n    return "w1";\n  },\n  reset: function () {\n    var opts = window.__tsOpts;\n    setTimeout(function () { window.__tsCount += 1; if (opts && opts.callback) opts.callback("e2e-turnstile-token-" + window.__tsCount); }, 20);\n  }\n};';
 
 async function maybeShot(page: Page, name: string): Promise<void> {
   if (SHOTS) {
@@ -60,7 +60,7 @@ test("phone 390 /signin: default, error, code step, expired OTP, no horizontal o
       status: 400,
       contentType: "application/json",
       body: JSON.stringify({
-        code: "code_expired",
+        detail: "code_expired",
         title: "This code expired.",
       }),
     }),

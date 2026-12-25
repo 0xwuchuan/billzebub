@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 import os
 import tempfile
 from collections.abc import AsyncGenerator
@@ -246,10 +247,16 @@ class ApiTokenRuntime(Protocol):
     ) -> IssuedApiToken: ...
 
     def list_for_owner(
-        self, owner_login: str, *, include_revoked: bool = False
+        self,
+        owner_login: str,
+        *,
+        include_revoked: bool = False,
+        device_tokens_only: bool = False,
     ) -> tuple[ApiTokenRecord, ...]: ...
 
-    def revoke_for_owner(self, token_id: UUID, owner_login: str) -> bool: ...
+    def revoke_for_owner(
+        self, token_id: UUID, owner_login: str, *, device_tokens_only: bool = False
+    ) -> bool: ...
 
 
 class ImportCatalogRuntime(Protocol):
@@ -1169,9 +1176,16 @@ def create_app(
                     request.cookies[BILL_SESSION_COOKIE]
                 )
             except BillSessionAuthenticationError:
-                raise ProblemError(401, "bill_session_invalid", "Sign in required") from None
-            request.state.bill_session = session_rec
-            return OwnerIdentity(login=session_rec.email, name=session_rec.display_name)
+                tailscale_on = (
+                    runtime.settings.trust_tailscale_headers
+                    and runtime.settings.tailscale_header_auth_enabled
+                )
+                if not tailscale_on:
+                    raise ProblemError(401, "bill_session_invalid", "Sign in required") from None
+            else:
+                request.state.bill_session = session_rec
+                request.state.bill_session_cookie = request.cookies[BILL_SESSION_COOKIE]
+                return OwnerIdentity(login=session_rec.email, name=session_rec.display_name)
         client_host = request.client.host if request.client is not None else ""
         try:
             return resolve_owner(
@@ -1204,6 +1218,12 @@ def create_app(
     @app.post("/api/auth/token-session", status_code=201)
     def create_token_session(request: Request, response: Response) -> dict[str, Any]:
         principal = personal_principal(request, via="bearer")
+        if principal.platform_user_id is not None:
+            raise ProblemError(
+                403,
+                "device_token_session_forbidden",
+                "Device tokens cannot open a browser token session",
+            )
         try:
             cookie, expires_at = api_token_resource().create_session(principal.token_id)
         except ApiTokenAuthenticationError:
@@ -1238,7 +1258,21 @@ def create_app(
         return response
 
     def _client_ip(request: Request) -> str:
-        return request.client.host if request.client is not None else "127.0.0.1"
+        peer = request.client.host if request.client is not None else "127.0.0.1"
+        # Same trust boundary as uvicorn proxy_headers: forwarded headers are only
+        # honoured when the deployment sits behind the trusted Tailscale Serve proxy.
+        if not runtime.settings.trust_tailscale_headers:
+            return peer
+        forwarded = request.headers.get("x-forwarded-for", "")
+        hops = [hop.strip() for hop in forwarded.split(",") if hop.strip()]
+        if not hops:
+            return peer
+        candidate = hops[-1]
+        try:
+            ipaddress.ip_address(candidate)
+        except ValueError:
+            return peer
+        return candidate
 
     def _check_auth_rate(request: Request, bucket: str) -> None:
         retry = runtime.auth_rate_limiter.check(f"{bucket}:{_client_ip(request)}")
@@ -1271,6 +1305,7 @@ def create_app(
         except BillSessionAuthenticationError:
             raise ProblemError(401, "bill_session_invalid", "Sign in required") from None
         request.state.bill_session = rec
+        request.state.bill_session_cookie = request.cookies[BILL_SESSION_COOKIE]
         return rec
 
     def _raise_rp_error(error: IdentityRpError) -> None:
@@ -1374,6 +1409,9 @@ def create_app(
             raise ProblemError(
                 403, "platform_owner_required", "Bill data is restricted to the owner"
             )
+        previous = request.cookies.get(BILL_SESSION_COOKIE)
+        if previous:
+            sessions.revoke(previous)
         cookie_val, sess_rec = sessions.create(
             user_id=claims.user_id,
             email=claims.email or verified_rp.email,
@@ -1446,7 +1484,12 @@ def create_app(
             raise ProblemError(401, "invalid_assertion", "Step-up assertion rejected") from None
         if claims.user_id != sess_rec.user_id:
             raise ProblemError(403, "subject_mismatch", "Step-up subject mismatch")
-        until = sessions.mark_step_up(sess_rec.id)
+        rotated = sessions.rotate(request.cookies[BILL_SESSION_COOKIE])
+        if rotated is None:
+            raise ProblemError(401, "bill_session_invalid", "Sign in required")
+        cookie_val, new_rec = rotated
+        until = sessions.mark_step_up(new_rec.id)
+        set_bill_session_cookie(response, cookie_val)
         response.headers["Cache-Control"] = "no-store"
         return {"step_up_until": until.isoformat()}
 
@@ -1454,7 +1497,7 @@ def create_app(
     def bill_device_token_request_code(
         payload: BillSigninRequestCodePayload, request: Request, response: Response
     ) -> dict[str, Any]:
-        # Public non-cookie client endpoint (iOS/Shortcuts/CLI); rate-limited like sign-in.
+        check_browser_csrf(request)
         if "authorization" in request.headers or BILL_SESSION_COOKIE in request.cookies:
             raise ProblemError(
                 403,
@@ -1483,6 +1526,7 @@ def create_app(
     def bill_device_token_verify_code(
         payload: DeviceTokenVerifyPayload, request: Request, response: Response
     ) -> dict[str, Any]:
+        check_browser_csrf(request)
         if "authorization" in request.headers or BILL_SESSION_COOKIE in request.cookies:
             raise ProblemError(
                 403,
@@ -1549,7 +1593,7 @@ def create_app(
     def list_device_tokens(request: Request, response: Response) -> dict[str, Any]:
         identity = owner(request)
         manager = api_token_resource()
-        records = manager.list_for_owner(identity.login)
+        records = manager.list_for_owner(identity.login, device_tokens_only=True)
         response.headers["Cache-Control"] = "no-store"
         return {
             "items": [
@@ -1576,7 +1620,7 @@ def create_app(
     ) -> dict[str, Any]:
         identity = owner(request)
         manager = api_token_resource()
-        revoked = manager.revoke_for_owner(token_id, identity.login)
+        revoked = manager.revoke_for_owner(token_id, identity.login, device_tokens_only=True)
         if not revoked:
             raise ProblemError(404, "device_token_not_found", "Device token not found")
         response.headers["Cache-Control"] = "no-store"
@@ -2833,7 +2877,14 @@ def create_app(
                     media_type="application/problem+json",
                     headers={"Cache-Control": "no-store"},
                 )
-        return cast(Response, await call_next(request))
+        response = cast(Response, await call_next(request))
+        slid = getattr(request.state, "bill_session_cookie", None)
+        if slid and not any(
+            value.lower().startswith(BILL_SESSION_COOKIE.lower() + "=")
+            for value in response.headers.getlist("set-cookie")
+        ):
+            set_bill_session_cookie(response, slid)
+        return response
 
     return app
 

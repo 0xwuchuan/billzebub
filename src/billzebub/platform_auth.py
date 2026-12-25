@@ -40,6 +40,8 @@ IDLE_TTL = timedelta(days=30)
 ABSOLUTE_TTL = timedelta(days=180)
 STEP_UP_TTL = timedelta(minutes=5)
 JWKS_CACHE_TTL_S = 300.0
+JWKS_NEGATIVE_TTL_S = 60.0
+JWT_LEEWAY_S = 30
 
 BillAssertionPurpose = Literal["signin", "step_up", "device_token"]
 BillInternalScope = Literal["export", "delete"]
@@ -146,6 +148,7 @@ class HttpJwksProvider:
         self._lock = threading.Lock()
         self._fetched_at: float = 0.0
         self._keys: dict[str, Any] = {}
+        self._unknown_kids: dict[str, float] = {}
 
     def _refresh(self) -> None:
         try:
@@ -169,9 +172,20 @@ class HttpJwksProvider:
                 self._refresh()
             key = self._keys.get(kid)
             if key is None:
-                # One refresh on unknown kid to pick up key rotation.
+                # One refresh on unknown kid to pick up key rotation, but a kid that
+                # stayed unknown is negatively cached so bogus kids can't force fetches.
+                now = self._monotonic()
+                missed_at = self._unknown_kids.get(kid)
+                if missed_at is not None and (now - missed_at) < JWKS_NEGATIVE_TTL_S:
+                    return None
                 self._refresh()
                 key = self._keys.get(kid)
+                if key is None:
+                    if len(self._unknown_kids) > 1024:
+                        self._unknown_kids.clear()
+                    self._unknown_kids[kid] = self._monotonic()
+                else:
+                    self._unknown_kids.pop(kid, None)
             return key
 
 
@@ -355,6 +369,7 @@ class AssertionVerifier:
                 algorithms=["ES256"],
                 audience=expected_audience,
                 issuer=self._issuer,
+                leeway=JWT_LEEWAY_S,
                 options={
                     "require": ["iss", "sub", "aud", "exp", "nbf", "iat", "jti"],
                     "verify_signature": True,
@@ -385,7 +400,7 @@ class AssertionVerifier:
             raise AssertionVerificationError("invalid exp")
         expires_at = datetime.fromtimestamp(float(exp_ts), tz=UTC)
         now = self._clock()
-        if expires_at <= now:
+        if expires_at + timedelta(seconds=JWT_LEEWAY_S) <= now:
             raise AssertionVerificationError("assertion expired")
 
         with self._database.transaction() as session:
@@ -501,6 +516,54 @@ class BillSessionManager:
                 absolute_expires_at=row.absolute_expires_at,
                 step_up_until=row.step_up_until,
             )
+
+    def rotate(self, cookie_value: str) -> tuple[str, BillSessionRecord] | None:
+        if not cookie_value or len(cookie_value) > 256:
+            return None
+        now = self._clock()
+        plaintext = secrets.token_urlsafe(32)
+        session_id = uuid7()
+        with self._database.transaction() as session:
+            row = session.scalar(
+                select(BillSession)
+                .where(BillSession.token_digest == _digest(cookie_value))
+                .with_for_update()
+            )
+            if (
+                row is None
+                or row.revoked_at is not None
+                or row.idle_expires_at <= now
+                or row.absolute_expires_at <= now
+            ):
+                return None
+            row.revoked_at = now
+            idle = min(now + IDLE_TTL, row.absolute_expires_at)
+            session.add(
+                BillSession(
+                    id=session_id,
+                    user_id=row.user_id,
+                    email=row.email,
+                    display_name=row.display_name,
+                    token_digest=_digest(plaintext),
+                    created_at=row.created_at,
+                    last_seen_at=now,
+                    idle_expires_at=idle,
+                    absolute_expires_at=row.absolute_expires_at,
+                    user_agent=row.user_agent,
+                )
+            )
+            record = BillSessionRecord(
+                id=session_id,
+                user_id=row.user_id,
+                email=row.email,
+                display_name=row.display_name,
+                created_at=row.created_at,
+                last_seen_at=now,
+                idle_expires_at=idle,
+                absolute_expires_at=row.absolute_expires_at,
+                step_up_until=None,
+            )
+        return plaintext, record
 
     def mark_step_up(self, session_id: UUID) -> datetime:
         now = self._clock()

@@ -51,11 +51,12 @@ def allowed_owner(
 ) -> bool:
     if platform_user_id is not None:
         return audience == "bill" and bool(login)
-    allowed = (
-        settings.tailscale_allowed_logins
-        if (settings.trust_tailscale_headers and settings.tailscale_header_auth_enabled)
-        else ((settings.development_identity or "").strip().casefold(),)
-    )
+    # The Tailscale flag gates header auth only; owner-created tokens stay bound
+    # to the configured owner logins regardless of it.
+    if settings.trust_tailscale_headers:
+        allowed: tuple[str, ...] = settings.tailscale_allowed_logins
+    else:
+        allowed = ((settings.development_identity or "").strip().casefold(),)
     return bool(login) and login in allowed
 
 
@@ -217,7 +218,11 @@ class ApiTokenManager:
             return True
 
     def list_for_owner(
-        self, owner_login: str, *, include_revoked: bool = False
+        self,
+        owner_login: str,
+        *,
+        include_revoked: bool = False,
+        device_tokens_only: bool = False,
     ) -> tuple[ApiTokenRecord, ...]:
         clean = owner_login.strip().casefold()
         with self._database.read() as session:
@@ -226,6 +231,10 @@ class ApiTokenManager:
                 .where(ApiToken.owner_login == clean)
                 .order_by(ApiToken.created_at, ApiToken.id)
             )
+            if device_tokens_only:
+                query = query.where(
+                    ApiToken.platform_user_id.is_not(None), ApiToken.audience == "bill"
+                )
             if not include_revoked:
                 query = query.where(ApiToken.revoked_at.is_(None))
             return tuple(
@@ -247,12 +256,22 @@ class ApiTokenManager:
                 for token in session.scalars(query)
             )
 
-    def revoke_for_owner(self, token_id: UUID, owner_login: str) -> bool:
+    def revoke_for_owner(
+        self, token_id: UUID, owner_login: str, *, device_tokens_only: bool = False
+    ) -> bool:
         clean = owner_login.strip().casefold()
         with self._database.transaction() as session:
             token = session.scalar(
                 select(ApiToken)
-                .where(ApiToken.id == token_id, ApiToken.owner_login == clean)
+                .where(
+                    ApiToken.id == token_id,
+                    ApiToken.owner_login == clean,
+                    *(
+                        (ApiToken.platform_user_id.is_not(None), ApiToken.audience == "bill")
+                        if device_tokens_only
+                        else ()
+                    ),
+                )
                 .with_for_update()
             )
             if token is None or token.revoked_at is not None:

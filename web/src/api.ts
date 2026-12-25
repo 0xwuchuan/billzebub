@@ -380,11 +380,17 @@ export type CreateFinancialAccountInput = {
 
 export class ApiError extends Error {
   code: string | null;
+  retryAfter: number | null;
 
-  constructor(message: string, code: string | null = null) {
+  constructor(
+    message: string,
+    code: string | null = null,
+    retryAfter: number | null = null,
+  ) {
     super(message);
     this.name = "ApiError";
     this.code = code;
+    this.retryAfter = retryAfter;
   }
 }
 
@@ -860,20 +866,28 @@ async function apiErrorFrom(response: Response): Promise<ApiError> {
       code?: unknown;
     };
     const detail = typeof body.detail === "string" ? body.detail : null;
+    // Bill's problem+json carries the machine code in "detail".
     const code =
       (typeof body.code === "string" && body.code) ||
-      (detail !== null && detail in TEST_PUSH_ERRORS ? detail : null);
+      (detail !== null && detail !== "" ? detail : null);
+    const retryHeader = Number(response.headers.get("Retry-After"));
+    const retryAfter =
+      Number.isFinite(retryHeader) && retryHeader > 0 ? retryHeader : null;
     if (code !== null && code in TEST_PUSH_ERRORS) {
-      return new ApiError(TEST_PUSH_ERRORS[code] ?? code, code);
+      return new ApiError(TEST_PUSH_ERRORS[code] ?? code, code, retryAfter);
     }
     if (typeof body.title === "string" && body.title !== "") {
       if (body.next_step === "configure_via_setup") {
-        return new ApiError(`${body.title}. Open Settings to continue.`, code);
+        return new ApiError(
+          `${body.title}. Open Settings to continue.`,
+          code,
+          retryAfter,
+        );
       }
-      return new ApiError(body.title, code);
+      return new ApiError(body.title, code, retryAfter);
     }
     if (detail !== null && detail !== "") {
-      return new ApiError(detail, code);
+      return new ApiError(detail, code, retryAfter);
     }
   } catch {
     return new ApiError(

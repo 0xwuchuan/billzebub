@@ -54,6 +54,7 @@ export function SignInPage() {
     () => typeof window !== "undefined" && window.innerWidth <= 640,
   );
   const turnstileRef = useRef<HTMLDivElement | null>(null);
+  const turnstileWidget = useRef<string | null>(null);
   const emailRef = useRef<HTMLInputElement | null>(null);
   const otpRef = useRef<HTMLInputElement | null>(null);
 
@@ -85,7 +86,7 @@ export function SignInPage() {
   }, []);
 
   useEffect(() => {
-    if (step !== "email" || !siteKey || turnstileRef.current === null) {
+    if (!siteKey || turnstileRef.current === null) {
       return;
     }
     const container = turnstileRef.current;
@@ -93,7 +94,7 @@ export function SignInPage() {
     const renderWidget = () => {
       if (cancelled || !window.turnstile) return;
       container.replaceChildren();
-      window.turnstile.render(container, {
+      turnstileWidget.current = window.turnstile.render(container, {
         sitekey: siteKey,
         theme: "dark",
         callback: (token) => setTurnstileToken(token),
@@ -117,7 +118,7 @@ export function SignInPage() {
     return () => {
       cancelled = true;
     };
-  }, [step, siteKey]);
+  }, [siteKey]);
 
   useEffect(() => {
     if (resendIn <= 0) return;
@@ -131,6 +132,22 @@ export function SignInPage() {
     if (step === "email") emailRef.current?.focus();
     else otpRef.current?.focus();
   }, [step]);
+
+  function resetTurnstile() {
+    // Turnstile tokens are single-use: drop the spent one and ask for a fresh one.
+    setTurnstileToken(null);
+    if (window.turnstile?.reset) {
+      window.turnstile.reset(turnstileWidget.current ?? undefined);
+    }
+  }
+
+  function rateLimitMessage(err: ApiError): string | null {
+    if (err.retryAfter === null) return null;
+    setResendIn(Math.ceil(err.retryAfter));
+    return (
+      "Too many requests. Try again in " + formatMMSS(err.retryAfter) + "."
+    );
+  }
 
   async function submitEmail(event: FormEvent) {
     event.preventDefault();
@@ -153,10 +170,12 @@ export function SignInPage() {
       setExpired(false);
       setResendIn(sent.resend_in_s || 30);
       setStep("code");
+      resetTurnstile();
     } catch (err) {
+      resetTurnstile();
       setError(
         err instanceof ApiError
-          ? err.message
+          ? (rateLimitMessage(err) ?? err.message)
           : "Couldn't send a code right now. Try again.",
       );
     } finally {
@@ -197,6 +216,10 @@ export function SignInPage() {
   }
 
   async function handleResend() {
+    if (siteKey && !turnstileToken) {
+      setError("Finish the check above first.");
+      return;
+    }
     setBusy(true);
     setError(null);
     setExpired(false);
@@ -209,10 +232,11 @@ export function SignInPage() {
     } catch (err) {
       setError(
         err instanceof ApiError
-          ? err.message
+          ? (rateLimitMessage(err) ?? err.message)
           : "Couldn't resend code. Try again.",
       );
     } finally {
+      resetTurnstile();
       setBusy(false);
     }
   }
@@ -269,7 +293,7 @@ export function SignInPage() {
             <>
               <h1 className="auth-title">Sign in</h1>
               <p className="auth-sub">
-                Enter your email and we&apos;ll send a 6-digit code.
+                We&apos;ll email you a 6-digit code. No password.
               </p>
               <form
                 className="auth-form"
@@ -292,27 +316,38 @@ export function SignInPage() {
                     placeholder="you@example.com"
                     value={email}
                     aria-invalid={error !== null ? "true" : "false"}
+                    aria-describedby={
+                      error !== null ? "bill-signin-email-error" : undefined
+                    }
                     onChange={(e) => {
                       setEmail(e.target.value);
                       if (error) setError(null);
                     }}
                   />
                 </div>
-                {siteKey ? (
-                  <div
-                    ref={turnstileRef}
-                    className="auth-turnstile"
-                    data-testid="turnstile-widget"
-                  />
-                ) : null}
                 {error !== null ? (
-                  <p className="auth-error" role="alert">
+                  <p
+                    className="auth-error"
+                    role="alert"
+                    id="bill-signin-email-error"
+                  >
                     {error}
                   </p>
                 ) : null}
-                <button type="submit" className="auth-submit" disabled={busy}>
-                  {busy ? "Sending…" : "Send code"}
+                <button
+                  type="submit"
+                  className="auth-submit"
+                  disabled={busy || resendIn > 0}
+                >
+                  {busy
+                    ? "Sending…"
+                    : resendIn > 0
+                      ? "Try again in " + formatMMSS(resendIn)
+                      : "Send code"}
                 </button>
+                <p className="auth-footnote">
+                  Invite-only. No invite? Ask the person who runs this site.
+                </p>
               </form>
             </>
           ) : (
@@ -382,7 +417,11 @@ export function SignInPage() {
                       className="auth-otp-input"
                       type="text"
                       inputMode="numeric"
+                      pattern="[0-9]*"
                       autoComplete="one-time-code"
+                      aria-describedby={
+                        error !== null ? "bill-signin-code-error" : undefined
+                      }
                       aria-label="6-digit code"
                       aria-invalid={otpError ? "true" : "false"}
                       maxLength={otpError ? CODE_LENGTH + 1 : CODE_LENGTH}
@@ -397,7 +436,11 @@ export function SignInPage() {
                   </div>
                 </div>
                 {error !== null ? (
-                  <p className="auth-error" role="alert">
+                  <p
+                    className="auth-error"
+                    role="alert"
+                    id="bill-signin-code-error"
+                  >
                     {error}
                   </p>
                 ) : null}
@@ -405,7 +448,7 @@ export function SignInPage() {
                   <button
                     type="button"
                     className="auth-submit"
-                    disabled={busy}
+                    disabled={busy || resendIn > 0}
                     onClick={() => {
                       void handleResend();
                     }}
@@ -413,7 +456,11 @@ export function SignInPage() {
                     {busy ? "Sending…" : "Send a new code"}
                   </button>
                 ) : (
-                  <button type="submit" className="auth-submit" disabled={busy}>
+                  <button
+                    type="submit"
+                    className="auth-submit"
+                    disabled={busy || code.length < CODE_LENGTH}
+                  >
                     {busy ? "Verifying…" : "Verify"}
                   </button>
                 )}
@@ -439,6 +486,13 @@ export function SignInPage() {
               </form>
             </>
           )}
+          {siteKey ? (
+            <div
+              ref={turnstileRef}
+              className="auth-turnstile"
+              data-testid="turnstile-widget"
+            />
+          ) : null}
         </div>
       </main>
       <footer className="auth-footer">

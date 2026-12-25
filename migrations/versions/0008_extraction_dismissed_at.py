@@ -68,7 +68,5 @@ def downgrade() -> None:
         FOR EACH ROW EXECUTE FUNCTION reject_append_only_change()
         """
     )
-    op.drop_constraint(
-        op.f("ck_extraction_dismissed_at_failed_only"), "extraction", type_="check"
-    )
+    op.drop_constraint(op.f("ck_extraction_dismissed_at_failed_only"), "extraction", type_="check")
     op.drop_column("extraction", "dismissed_at")

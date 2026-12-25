@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any, cast
 from uuid import UUID, uuid4
 
@@ -14,6 +15,7 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric import ec
 from fastapi.testclient import TestClient
 from jwt.algorithms import ECAlgorithm
+from pydantic import ValidationError
 from sqlalchemy import select
 
 from billzebub.api import create_app
@@ -23,6 +25,7 @@ from billzebub.persistence.database import Database
 from billzebub.persistence.models import ApiToken
 from billzebub.platform_auth import (
     BILL_SESSION_COOKIE,
+    AssertionVerificationError,
     AssertionVerifier,
     AuthRateLimiter,
     BillAssertionPurpose,
@@ -344,6 +347,7 @@ def test_single_use_jti_replay_and_purpose_isolation(bill_auth_env: dict[str, An
     bad_dt = anon.post(
         "/api/auth/device-token/verify-code",
         json={"email": "owner@example.com", "code": "482913", "device_name": "iPhone"},
+        headers=CSRF_HEADERS,
     )
     assert bad_dt.status_code == 401
 
@@ -402,6 +406,7 @@ def test_device_token_lifecycle_scope_and_rejections(bill_auth_env: dict[str, An
     req = anon.post(
         "/api/auth/device-token/request-code",
         json={"email": "owner@example.com", "turnstile_token": "ok"},
+        headers=CSRF_HEADERS,
     )
     assert req.status_code == 202
     issued = anon.post(
@@ -413,6 +418,7 @@ def test_device_token_lifecycle_scope_and_rejections(bill_auth_env: dict[str, An
             "scopes": ["read"],
             "expires_in_days": 30,
         },
+        headers=CSRF_HEADERS,
     )
     assert issued.status_code == 201
     assert "set-cookie" not in {k.casefold() for k in issued.headers}
@@ -446,7 +452,7 @@ def test_device_token_lifecycle_scope_and_rejections(bill_auth_env: dict[str, An
         anon.post(
             "/api/auth/device-token/request-code",
             json={"email": "owner@example.com", "turnstile_token": "ok"},
-            headers={"Authorization": f"Bearer {plaintext}"},
+            headers={"Authorization": f"Bearer {plaintext}", **CSRF_HEADERS},
         ).status_code
         == 403
     )
@@ -484,10 +490,12 @@ def test_bill_internal_export_and_delete(bill_auth_env: dict[str, Any]) -> None:
     anon.post(
         "/api/auth/device-token/request-code",
         json={"email": "owner@example.com", "turnstile_token": "ok"},
+        headers=CSRF_HEADERS,
     )
     dt = anon.post(
         "/api/auth/device-token/verify-code",
         json={"email": "owner@example.com", "code": "482913", "device_name": "Mac"},
+        headers=CSRF_HEADERS,
     ).json()["token"]
 
     # Wrong aud (aud=bill), wrong scope, and wrong user_id are all rejected.
@@ -632,12 +640,10 @@ def test_non_owner_platform_device_token_gets_403(bill_auth_env: dict[str, Any])
         r = client.request(method, path.replace("{id}", str(uuid4())), headers=headers, json={})
         assert r.status_code == 403, (method, path, r.status_code)
         assert r.json()["detail"] == "platform_owner_required"
-    # Exchanged into a browser token session, still denied.
+    # A device-token bearer cannot open a browser token session at all.
     ts = client.post("/api/auth/token-session", headers=headers)
-    assert ts.status_code == 201
-    r = client.get("/api/v1/transactions")
-    assert r.status_code == 403
-    assert r.json()["detail"] == "platform_owner_required"
+    assert ts.status_code == 403
+    assert ts.json()["detail"] == "device_token_session_forbidden"
 
 
 def test_owner_platform_session_and_token_get_200(bill_auth_env: dict[str, Any]) -> None:
@@ -717,6 +723,7 @@ def test_non_owner_cannot_be_issued_session_or_device_token(bill_auth_env: dict[
     r = client.post(
         "/api/auth/device-token/verify-code",
         json={"email": OTHER, "code": "482913", "device_name": "phone"},
+        headers=CSRF_HEADERS,
     )
     assert r.status_code == 403
     assert "token" not in r.json()
@@ -765,3 +772,282 @@ def test_every_non_auth_api_route_is_gated_for_non_owner_platform_session(
         "/api/v1/device-tokens",
         "/api/v1/device-tokens/{token_id}/revoke",
     }
+
+
+# --- bob review fixes -------------------------------------------------------
+
+
+def _cookie_from(response: Any) -> str | None:
+    for value in response.headers.get_list("set-cookie"):
+        if value.startswith(BILL_SESSION_COOKIE + "="):
+            return value.split(";", 1)[0].split("=", 1)[1]
+    return None
+
+
+def test_spa_fallback_serves_signin_from_built_dist(tmp_path: Any) -> None:
+    dist = Path(__file__).resolve().parents[2] / "web" / "dist"
+    assert (dist / "index.html").is_file(), "build web/dist first"
+    client = TestClient(
+        create_app(
+            Settings(
+                environment=Environment.TEST,
+                artifact_root=tmp_path / "artifacts",
+                web_root=dist,
+            )
+        ),
+        base_url=ORIGIN,
+    )
+    index = (dist / "index.html").read_bytes()
+    for path in ("/signin", "/signin/", "/settings"):
+        r = client.get(path)
+        assert r.status_code == 200, path
+        assert r.content == index, path
+        assert r.headers["content-type"].startswith("text/html")
+    assert client.get("/assets/does-not-exist.js").status_code == 404
+    assert client.get("/missing.png").status_code == 404
+    assert client.get("/api/v1/does-not-exist").status_code == 404
+    assert client.get("/internal/v1/does-not-exist").status_code == 404
+    assert client.post("/signin").status_code in (404, 405)
+
+
+def test_owner_tokens_work_with_tailscale_flag_off(
+    bill_auth_env: dict[str, Any], database: Database
+) -> None:
+    base: Settings = bill_auth_env["settings"]
+    settings = base.model_copy(update={"tailscale_header_auth_enabled": False})
+    client = TestClient(
+        create_app(settings=settings, database=database, api_tokens=bill_auth_env["api_tokens"]),
+        base_url=ORIGIN,
+    )
+    manager: ApiTokenManager = bill_auth_env["api_tokens"]
+    issued = manager.create(
+        "owner@example.com",
+        "agent-smoke",
+        parse_scopes("read,write"),
+        expires_at=datetime.now(UTC) + timedelta(days=1),
+    )
+    r = client.get(
+        "/api/v1/financial-accounts", headers={"Authorization": "Bearer " + issued.plaintext}
+    )
+    assert r.status_code == 200
+    # Header auth itself stays off.
+    assert (
+        client.get(
+            "/api/auth/me", headers={"Tailscale-User-Login": "owner@example.com"}
+        ).status_code
+        == 401
+    )
+
+
+def test_nas_platform_auth_requires_public_origin(tmp_path: Any) -> None:
+    secret = tmp_path / "db-url"
+    secret.write_text("postgresql+psycopg://x@localhost/x\n")
+    secret.chmod(0o600)
+    kwargs: dict[str, Any] = {
+        "environment": Environment.NAS,
+        "database_url_file": secret,
+        "identity_service_url": "https://apps.wuchuan.xyz",
+        "identity_client_secret": "s",
+        "tailscale_header_auth_enabled": False,
+    }
+    with pytest.raises(ValidationError, match="public_origin"):
+        Settings(**kwargs)
+    assert Settings(**kwargs, public_origin=ORIGIN).public_origin == ORIGIN
+
+
+def test_device_token_endpoints_require_origin_and_json(bill_auth_env: dict[str, Any]) -> None:
+    client: TestClient = bill_auth_env["client"]
+    anon = TestClient(client.app, base_url=ORIGIN)
+    for path, body in (
+        ("/api/auth/device-token/request-code", {"email": "owner@example.com"}),
+        (
+            "/api/auth/device-token/verify-code",
+            {"email": "owner@example.com", "code": "482913", "device_name": "x"},
+        ),
+    ):
+        assert anon.post(path, json=body).status_code == 403, path
+        bad = dict(CSRF_HEADERS, Origin="https://evil.example")
+        assert anon.post(path, json=body, headers=bad).status_code == 403, path
+        no_csrf = {k: v for k, v in CSRF_HEADERS.items() if k != "x-billzebub-csrf"}
+        assert anon.post(path, json=body, headers=no_csrf).status_code == 403, path
+
+
+def test_device_token_cannot_open_token_session(bill_auth_env: dict[str, Any]) -> None:
+    client = TestClient(bill_auth_env["client"].app, base_url=ORIGIN)
+    token = _platform_token(bill_auth_env, "owner@example.com")
+    r = client.post("/api/auth/token-session", headers={"Authorization": "Bearer " + token})
+    assert r.status_code == 403
+    assert r.json()["detail"] == "device_token_session_forbidden"
+    manager: ApiTokenManager = bill_auth_env["api_tokens"]
+    owner_token = manager.create("owner@example.com", "cli", parse_scopes("read,write"))
+    r = client.post(
+        "/api/auth/token-session", headers={"Authorization": "Bearer " + owner_token.plaintext}
+    )
+    assert r.status_code == 201
+
+
+def test_device_list_and_revoke_only_cover_device_tokens(bill_auth_env: dict[str, Any]) -> None:
+    client: TestClient = bill_auth_env["client"]
+    manager: ApiTokenManager = bill_auth_env["api_tokens"]
+    agent = manager.create("owner@example.com", "agent", parse_scopes("read,write"))
+    device = _platform_token(bill_auth_env, "owner@example.com")
+    assert device
+    _sign_in(client)
+    items = client.get("/api/v1/device-tokens").json()["items"]
+    ids = {item["id"] for item in items}
+    assert str(agent.id) not in ids
+    assert len(items) == 1
+    r = client.post("/api/v1/device-tokens/" + str(agent.id) + "/revoke", headers=CSRF_HEADERS)
+    assert r.status_code == 404
+    anon = TestClient(client.app, base_url=ORIGIN)
+    assert (
+        anon.get(
+            "/api/v1/financial-accounts",
+            headers={"Authorization": "Bearer " + agent.plaintext},
+        ).status_code
+        == 200
+    )
+
+
+def test_session_cookie_resent_on_slide_and_rotated_on_signin_and_step_up(
+    bill_auth_env: dict[str, Any],
+) -> None:
+    client: TestClient = bill_auth_env["client"]
+    first = _cookie_from(_sign_in(client))
+    assert first
+    me = client.get("/api/auth/me")
+    assert me.status_code == 200
+    resent = _cookie_from(me)
+    assert resent == first
+    assert "max-age=" in me.headers.get("set-cookie", "").lower()
+
+    # Sign-in again while holding a session revokes the old one.
+    second = _cookie_from(_sign_in(client))
+    assert second is not None
+    assert second != first
+    stale = TestClient(client.app, base_url=ORIGIN)
+    stale.cookies.set(BILL_SESSION_COOKIE, first)
+    assert stale.get("/api/auth/me").status_code == 401
+
+    rp = bill_auth_env["rp"]
+    client.post("/api/auth/step-up/request-code", headers=CSRF_HEADERS)
+    rp.override_assertion = bill_auth_env["keys"].mint(
+        sub=bill_auth_env["user_id"], aud="bill", purpose="step_up"
+    )
+    step = client.post(
+        "/api/auth/step-up/verify-code", json={"code": "482913"}, headers=CSRF_HEADERS
+    )
+    assert step.status_code == 200, step.text
+    third = _cookie_from(step)
+    assert third is not None
+    assert third != second
+    stale.cookies.clear()
+    stale.cookies.set(BILL_SESSION_COOKIE, second)
+    assert stale.get("/api/auth/me").status_code == 401
+    assert client.get("/api/auth/me").status_code == 200
+
+
+def test_invalid_bill_cookie_falls_through_to_tailscale(bill_auth_env: dict[str, Any]) -> None:
+    client: TestClient = bill_auth_env["client"]
+    ts = {"Tailscale-User-Login": "owner@example.com", "Tailscale-User-Name": "Owner"}
+    c = TestClient(client.app, base_url=ORIGIN)
+    c.cookies.set(BILL_SESSION_COOKIE, "not-a-real-session")
+    r = c.get("/api/v1/transactions", headers=ts)
+    assert r.status_code == 200
+    assert c.get("/api/v1/transactions").status_code == 401
+    base: Settings = bill_auth_env["settings"]
+    off = TestClient(
+        create_app(
+            settings=base.model_copy(update={"tailscale_header_auth_enabled": False}),
+            database=bill_auth_env["database"],
+            bill_sessions=bill_auth_env["sessions"],
+        ),
+        base_url=ORIGIN,
+    )
+    off.cookies.set(BILL_SESSION_COOKIE, "not-a-real-session")
+    assert off.get("/api/v1/transactions", headers=ts).status_code == 401
+
+
+def test_client_ip_uses_forwarded_for_only_behind_trusted_proxy(
+    bill_auth_env: dict[str, Any],
+) -> None:
+    rp = bill_auth_env["rp"]
+    seen: list[str | None] = []
+    original = rp.request_code
+
+    def spy(**kwargs: Any) -> Any:
+        seen.append(kwargs.get("client_ip"))
+        return original(**kwargs)
+
+    rp.request_code = spy
+    client: TestClient = bill_auth_env["client"]
+    client.post(
+        "/api/auth/signin/request-code",
+        json={"email": "owner@example.com", "turnstile_token": "ok"},
+        headers=dict(CSRF_HEADERS, **{"X-Forwarded-For": "198.51.100.7, 203.0.113.9"}),
+    )
+    assert seen[-1] == "203.0.113.9"
+    base: Settings = bill_auth_env["settings"]
+    untrusted = TestClient(
+        create_app(
+            settings=base.model_copy(update={"trust_tailscale_headers": False}),
+            database=bill_auth_env["database"],
+            identity_rp=rp,
+            assertion_verifier=bill_auth_env["verifier"],
+            bill_sessions=bill_auth_env["sessions"],
+        ),
+        base_url=ORIGIN,
+    )
+    untrusted.post(
+        "/api/auth/signin/request-code",
+        json={"email": "owner@example.com", "turnstile_token": "ok"},
+        headers=dict(CSRF_HEADERS, **{"X-Forwarded-For": "203.0.113.9"}),
+    )
+    assert seen[-1] != "203.0.113.9"
+
+
+def test_jwks_unknown_kid_negative_cache_and_clock_leeway(bill_auth_env: dict[str, Any]) -> None:
+    import httpx
+
+    from billzebub.platform_auth import HttpJwksProvider
+
+    keys: FakeKeypair = bill_auth_env["keys"]
+    calls = {"n": 0}
+    clock = {"t": 1000.0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls["n"] += 1
+        return httpx.Response(200, json=keys.jwks)
+
+    provider = HttpJwksProvider(
+        "https://apps.wuchuan.xyz/jwks",
+        client=httpx.Client(transport=httpx.MockTransport(handler)),
+        monotonic=lambda: clock["t"],
+    )
+    assert provider.get_key(keys.kid) is not None
+    base_calls = calls["n"]
+    assert provider.get_key("bogus") is None
+    assert calls["n"] == base_calls + 1
+    for _ in range(5):
+        assert provider.get_key("bogus") is None
+    assert calls["n"] == base_calls + 1
+    clock["t"] += 61
+    assert provider.get_key("bogus") is None
+    assert calls["n"] == base_calls + 2
+
+    verifier: AssertionVerifier = bill_auth_env["verifier"]
+    skewed = keys.mint(
+        sub=bill_auth_env["user_id"],
+        aud="bill",
+        purpose="signin",
+        exp_delta=timedelta(seconds=-15),
+    )
+    assert verifier.verify_bill_assertion(skewed, expected_purpose="signin").user_id
+    too_old = keys.mint(
+        sub=bill_auth_env["user_id"],
+        aud="bill",
+        purpose="signin",
+        exp_delta=timedelta(seconds=-120),
+    )
+    with pytest.raises(AssertionVerificationError):
+        verifier.verify_bill_assertion(too_old, expected_purpose="signin")

@@ -8,6 +8,7 @@ from mimetypes import guess_type
 from pathlib import PurePosixPath
 
 from starlette.datastructures import Headers
+from starlette.exceptions import HTTPException
 from starlette.middleware.gzip import GZipMiddleware
 from starlette.responses import FileResponse, Response
 from starlette.staticfiles import NotModifiedResponse, StaticFiles
@@ -77,8 +78,37 @@ def accepted_encodings(header: str) -> list[str]:
     return [encoding for _quality, _preference, encoding in ranked]
 
 
+_NON_SPA_PREFIXES = ("api", "internal", "health", "assets")
+
+
+def _is_spa_client_path(path: str) -> bool:
+    """Client-side routes (e.g. /signin) get index.html; API and asset misses stay 404."""
+    clean = path.strip("/")
+    if not clean or clean == ".":
+        return False
+    first = clean.split("/", 1)[0]
+    if first in _NON_SPA_PREFIXES:
+        return False
+    return "." not in clean.rsplit("/", 1)[-1]
+
+
 class SpaStaticFiles(StaticFiles):
     """Serve the built SPA, preferring build-time .br/.gz siblings when accepted."""
+
+    async def get_response(self, path: str, scope: Scope) -> Response:
+        try:
+            response = await super().get_response(path, scope)
+        except HTTPException as error:
+            if error.status_code != 404:
+                raise
+            response = None
+        if response is not None and response.status_code != 404:
+            return response
+        if scope.get("method") in ("GET", "HEAD") and _is_spa_client_path(path):
+            return await super().get_response("index.html", scope)
+        if response is None:
+            raise HTTPException(status_code=404)
+        return response
 
     def file_response(
         self,

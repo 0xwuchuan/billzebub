@@ -34,9 +34,7 @@ def upgrade() -> None:
         sa.Column("due_day_of_month", sa.Integer, nullable=True),
         sa.Column("due_days_after_close", sa.Integer, nullable=True),
         sa.Column("reminders_enabled", sa.Boolean, server_default=sa.text("false"), nullable=False),
-        sa.Column(
-            "remind_on_due_day", sa.Boolean, server_default=sa.text("true"), nullable=False
-        ),
+        sa.Column("remind_on_due_day", sa.Boolean, server_default=sa.text("true"), nullable=False),
         sa.Column(
             "remind_when_overdue", sa.Boolean, server_default=sa.text("true"), nullable=False
         ),

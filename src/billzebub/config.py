@@ -146,6 +146,8 @@ class Settings(BaseSettings):
             if not self.trust_tailscale_headers:
                 raise ValueError("NAS mode requires trusted Tailscale headers")
             raise ValueError("NAS mode requires at least one allowlisted Tailscale login")
+        if has_platform and not (self.public_origin or "").strip():
+            raise ValueError("NAS mode with platform auth requires public_origin")
         if self.development_identity is not None:
             raise ValueError("NAS mode forbids a development identity")
         if self.database_url_file is None:
