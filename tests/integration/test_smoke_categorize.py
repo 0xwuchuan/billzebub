@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from datetime import UTC, date, datetime
 from pathlib import Path
+from typing import Any
 from uuid import UUID
 
 import pytest
@@ -353,3 +354,57 @@ def test_categorize_reports_server_timing_phases(
     # Other bearer routes show auth and DB time, but no categorize handler phases.
     assert "auth;dur=" in detail.headers["server-timing"]
     assert "write;dur=" not in detail.headers["server-timing"]
+
+
+@pytest.mark.integration
+def test_categorize_commits_once_when_the_token_was_used_recently(
+    database: Database,
+    tmp_path: Path,
+    evidence: tuple[UUID, UUID, UUID],
+) -> None:
+    groceries = CategoryCatalog(database).create("Groceries").id
+    transaction_id = _confirm(database, evidence, "SPOTIFY SG")
+    OwnerTransactionActions(database).categorize(
+        OwnerCategorizationCommand(
+            transaction_id=transaction_id,
+            expected_version=1,
+            category_id=groceries,
+            actor_id=_owner(database),
+        )
+    )
+    bearer = _bearer(database)
+    path = f"/api/v1/transactions/{transaction_id}"
+    commits: list[int] = []
+    dialect = database.engine.dialect
+    original_commit = dialect.do_commit
+
+    def count_commit(dbapi_connection: Any) -> None:
+        commits.append(1)
+        original_commit(dbapi_connection)
+
+    with _app(database, tmp_path) as client:
+        # Warm up: records last_used_at and resolves the owner actor once.
+        etag = client.get(path, headers=bearer).headers["ETag"]
+        warm = client.put(
+            path + "/category",
+            headers={**bearer, "If-Match": etag, "X-Billzebub-Smoke": "1"},
+            json={"category_id": str(groceries)},
+        )
+        assert warm.status_code == 200
+        dialect.do_commit = count_commit  # type: ignore[method-assign]
+        try:
+            smoke = client.put(
+                path + "/category",
+                headers={
+                    **bearer,
+                    "If-Match": warm.headers["ETag"],
+                    "X-Billzebub-Smoke": "1",
+                },
+                json={"category_id": str(groceries)},
+            )
+        finally:
+            dialect.do_commit = original_commit  # type: ignore[method-assign]
+
+    assert smoke.status_code == 200
+    assert len(commits) == 1
+    assert "actor;dur=" in smoke.headers["server-timing"]

@@ -155,7 +155,7 @@ class OwnerWorkspace:
             return OwnerTransactionPage(items=page_items, next_cursor=next_cursor)
 
     def get_transaction(self, transaction_id: UUID) -> OwnerTransaction:
-        with self._database.transaction() as session:
+        with self._database.read() as session:
             row = session.execute(
                 select(FinancialTransaction, TransactionVersion, FinancialAccount)
                 .join(

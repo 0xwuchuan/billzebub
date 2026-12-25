@@ -100,7 +100,8 @@ def test_hash_metadata_revocation_and_session_parent(harness: Harness, database:
     assert harness.manager.authenticate(token.plaintext, "127.0.0.2").via == "bearer"
     assert harness.manager.authenticate_session(cookie, "127.0.0.3").via == "session"
     record = harness.manager.list()[0]
-    assert record.last_used_ip == "127.0.0.3"
+    # last_used is throttled: the session auth seconds later does not rewrite it.
+    assert record.last_used_ip == "127.0.0.2"
     assert record.last_used_at == harness.now[0]
     assert not hasattr(record, "token_digest")
     assert token.plaintext not in repr(record)
@@ -545,3 +546,29 @@ def test_cli_stdout_pipe_writes_token_and_refuses_terminal(
     assert metadata["out"] == "-"
     assert plaintext not in captured.err
     assert len(manager.list()) == 1
+
+
+def test_last_used_is_written_at_most_every_five_minutes(
+    harness: Harness, database: Database
+) -> None:
+    token = harness.issue()
+    cookie, _expires = harness.manager.create_session(token.id)
+    start = harness.now[0]
+
+    def stored() -> tuple[datetime | None, str | None]:
+        with database.read() as session:
+            row = session.get(ApiToken, token.id)
+            assert row is not None
+            return row.last_used_at, row.last_used_ip
+
+    harness.manager.authenticate(token.plaintext, "127.0.0.1")
+    assert stored() == (start, "127.0.0.1")
+
+    harness.now[0] = start + timedelta(minutes=4)
+    harness.manager.authenticate(token.plaintext, "127.0.0.2")
+    harness.manager.authenticate_session(cookie, "127.0.0.3")
+    assert stored() == (start, "127.0.0.1")
+
+    harness.now[0] = start + timedelta(minutes=5)
+    harness.manager.authenticate_session(cookie, "127.0.0.4")
+    assert stored() == (start + timedelta(minutes=5), "127.0.0.4")

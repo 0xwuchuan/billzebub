@@ -21,9 +21,13 @@ class OwnerActors:
 
     def __init__(self, database: Database) -> None:
         self._database = database
+        self._resolved: dict[str, UUID] = {}
 
     def resolve(self, identity: OwnerIdentity) -> UUID:
         external_key = f"tailscale:{identity.login.casefold()}"
+        cached = self._resolved.get(external_key)
+        if cached is not None:
+            return cached
         with self._database.transaction() as session:
             inserted = session.execute(
                 insert(AuditActor)
@@ -39,6 +43,7 @@ class OwnerActors:
                 .returning(AuditActor.id)
             ).scalar_one_or_none()
             if inserted is not None:
+                self._resolved[external_key] = inserted
                 return inserted
             actor_id = session.scalar(
                 select(AuditActor.id).where(
@@ -48,4 +53,5 @@ class OwnerActors:
             )
             if actor_id is None:
                 raise RuntimeError("owner audit actor disappeared")
+            self._resolved[external_key] = actor_id
             return actor_id

@@ -25,6 +25,9 @@ from billzebub.persistence.database import Database
 from billzebub.persistence.models import ApiToken, ApiTokenSession
 from billzebub.phase_timing import phase
 
+# last_used_at is informational; rewriting it on every request costs a commit each time.
+LAST_USED_WRITE_INTERVAL = timedelta(minutes=5)
+
 
 class ApiTokenScope(StrEnum):
     READ = "read"
@@ -209,7 +212,10 @@ class ApiTokenManager:
             token = _valid_token(token, now)
             if not hmac.compare_digest(token.token_digest, _digest(plaintext)):
                 raise ApiTokenAuthenticationError("invalid API credential")
-            return self._principal(token, client_ip, now, "bearer")
+            principal = self._principal(token, client_ip, now, "bearer")
+            if not session.dirty:
+                session.rollback()
+            return principal
 
     def create_session(self, token_id: UUID) -> tuple[str, datetime]:
         with self._database.transaction() as session:
@@ -258,7 +264,10 @@ class ApiTokenManager:
                 ),
                 now,
             )
-            return self._principal(token, client_ip, now, "session")
+            principal = self._principal(token, client_ip, now, "session")
+            if not session.dirty:
+                session.rollback()
+            return principal
 
     def revoke_session(self, cookie_value: str) -> None:
         with self._database.transaction() as session:
@@ -282,7 +291,8 @@ class ApiTokenManager:
             scopes = parse_scopes(",".join(token.scopes))
         except ValueError:
             raise ApiTokenAuthenticationError("invalid API credential") from None
-        token.last_used_at, token.last_used_ip = now, client_ip[:64]
+        if token.last_used_at is None or now - token.last_used_at >= LAST_USED_WRITE_INTERVAL:
+            token.last_used_at, token.last_used_ip = now, client_ip[:64]
         return ApiTokenPrincipal(token.id, token.owner_login, token.name, scopes, via)
 
 
