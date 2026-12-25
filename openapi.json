@@ -2778,6 +2778,7 @@
     },
     "/api/auth/device-token/request-code": {
       "post": {
+        "description": "Native clients (iOS, Shortcuts, CLI) must send the same browser checks as the web app: an Origin header exactly equal to bill's public origin (BILLZEBUB_PUBLIC_ORIGIN, e.g. https://bill.wuchuan.xyz), Content-Type: application/json, and the header x-billzebub-csrf: bzb-spa. Requests must not carry an Authorization header or a __Host-bill_session cookie.",
         "operationId": "bill_device_token_request_code_api_auth_device_token_request_code_post",
         "requestBody": {
           "content": {
@@ -2818,6 +2819,7 @@
     },
     "/api/auth/device-token/verify-code": {
       "post": {
+        "description": "Native clients (iOS, Shortcuts, CLI) must send the same browser checks as the web app: an Origin header exactly equal to bill's public origin (BILLZEBUB_PUBLIC_ORIGIN, e.g. https://bill.wuchuan.xyz), Content-Type: application/json, and the header x-billzebub-csrf: bzb-spa. Requests must not carry an Authorization header or a __Host-bill_session cookie.",
         "operationId": "bill_device_token_verify_code_api_auth_device_token_verify_code_post",
         "requestBody": {
           "content": {

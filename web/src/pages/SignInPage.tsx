@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
+import { createPortal } from "react-dom";
 
 import {
   ApiError,
@@ -34,6 +35,7 @@ declare global {
         },
       ) => string;
       reset?: (widgetId?: string) => void;
+      remove?: (widgetId?: string) => void;
     };
   }
 }
@@ -55,6 +57,11 @@ export function SignInPage() {
   );
   const turnstileRef = useRef<HTMLDivElement | null>(null);
   const turnstileWidget = useRef<string | null>(null);
+  const [turnstileSlot, setTurnstileSlot] = useState<HTMLDivElement | null>(
+    null,
+  );
+  const [emailRetryIn, setEmailRetryIn] = useState(0);
+  const emailRetryTimer = useRef<number | null>(null);
   const emailRef = useRef<HTMLInputElement | null>(null);
   const otpRef = useRef<HTMLInputElement | null>(null);
 
@@ -86,7 +93,7 @@ export function SignInPage() {
   }, []);
 
   useEffect(() => {
-    if (!siteKey || turnstileRef.current === null) {
+    if (!siteKey || turnstileSlot === null || turnstileRef.current === null) {
       return;
     }
     const container = turnstileRef.current;
@@ -102,11 +109,16 @@ export function SignInPage() {
         "error-callback": () => setTurnstileToken(null),
       });
     };
+    const removeWidget = () => {
+      cancelled = true;
+      if (turnstileWidget.current !== null && window.turnstile?.remove) {
+        window.turnstile.remove(turnstileWidget.current);
+      }
+      turnstileWidget.current = null;
+    };
     if (window.turnstile) {
       renderWidget();
-      return () => {
-        cancelled = true;
-      };
+      return removeWidget;
     }
     const script = document.createElement("script");
     script.src =
@@ -115,10 +127,8 @@ export function SignInPage() {
     script.defer = true;
     script.onload = renderWidget;
     document.head.append(script);
-    return () => {
-      cancelled = true;
-    };
-  }, [siteKey]);
+    return removeWidget;
+  }, [siteKey, turnstileSlot]);
 
   useEffect(() => {
     if (resendIn <= 0) return;
@@ -132,6 +142,11 @@ export function SignInPage() {
     if (step === "email") emailRef.current?.focus();
     else otpRef.current?.focus();
   }, [step]);
+
+  function attachTurnstileSlot(node: HTMLDivElement | null) {
+    // Ignore detach of the previous step's slot; the new step attaches its own.
+    if (node !== null) setTurnstileSlot(node);
+  }
 
   function resetTurnstile() {
     // Turnstile tokens are single-use: drop the spent one and ask for a fresh one.
@@ -147,6 +162,26 @@ export function SignInPage() {
     return (
       "Too many requests. Try again in " + formatMMSS(err.retryAfter) + "."
     );
+  }
+
+  function emailRateLimitMessage(err: ApiError): string | null {
+    if (err.retryAfter === null) return null;
+    const seconds = Math.ceil(err.retryAfter);
+    setEmailRetryIn(seconds);
+    if (emailRetryTimer.current !== null) {
+      window.clearInterval(emailRetryTimer.current);
+    }
+    emailRetryTimer.current = window.setInterval(() => {
+      setEmailRetryIn((prev) => {
+        if (prev > 1) return prev - 1;
+        if (emailRetryTimer.current !== null) {
+          window.clearInterval(emailRetryTimer.current);
+          emailRetryTimer.current = null;
+        }
+        return 0;
+      });
+    }, 1000);
+    return "Too many requests. Try again in " + formatMMSS(seconds) + ".";
   }
 
   async function submitEmail(event: FormEvent) {
@@ -175,7 +210,7 @@ export function SignInPage() {
       resetTurnstile();
       setError(
         err instanceof ApiError
-          ? (rateLimitMessage(err) ?? err.message)
+          ? (emailRateLimitMessage(err) ?? err.message)
           : "Couldn't send a code right now. Try again.",
       );
     } finally {
@@ -325,6 +360,10 @@ export function SignInPage() {
                     }}
                   />
                 </div>
+                <div
+                  ref={attachTurnstileSlot}
+                  className="auth-turnstile-slot"
+                />
                 {error !== null ? (
                   <p
                     className="auth-error"
@@ -337,12 +376,12 @@ export function SignInPage() {
                 <button
                   type="submit"
                   className="auth-submit"
-                  disabled={busy || resendIn > 0}
+                  disabled={busy || emailRetryIn > 0}
                 >
                   {busy
                     ? "Sending…"
-                    : resendIn > 0
-                      ? "Try again in " + formatMMSS(resendIn)
+                    : emailRetryIn > 0
+                      ? "Try again in " + formatMMSS(emailRetryIn)
                       : "Send code"}
                 </button>
                 <p className="auth-footnote">
@@ -435,6 +474,10 @@ export function SignInPage() {
                     />
                   </div>
                 </div>
+                <div
+                  ref={attachTurnstileSlot}
+                  className="auth-turnstile-slot"
+                />
                 {error !== null ? (
                   <p
                     className="auth-error"
@@ -486,13 +529,16 @@ export function SignInPage() {
               </form>
             </>
           )}
-          {siteKey ? (
-            <div
-              ref={turnstileRef}
-              className="auth-turnstile"
-              data-testid="turnstile-widget"
-            />
-          ) : null}
+          {siteKey && turnstileSlot
+            ? createPortal(
+                <div
+                  ref={turnstileRef}
+                  className="auth-turnstile"
+                  data-testid="turnstile-widget"
+                />,
+                turnstileSlot,
+              )
+            : null}
         </div>
       </main>
       <footer className="auth-footer">

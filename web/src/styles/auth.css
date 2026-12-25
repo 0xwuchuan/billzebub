@@ -10,10 +10,9 @@
 
 .auth-top {
   min-height: 52px;
-  padding-top: env(safe-area-inset-top);
   display: flex;
   align-items: center;
-  padding: 0 20px;
+  padding: env(safe-area-inset-top) 20px 0;
   border-bottom: 1px solid var(--bz-border);
 }
 
@@ -250,9 +249,11 @@
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--bz-focus) 25%, transparent);
 }
 
+.auth-otp-wrap:focus-within .auth-otp-box.active.error,
 .auth-otp-box.error {
   border-color: var(--bz-danger);
   color: var(--bz-danger);
+  box-shadow: none;
 }
 
 .auth-otp-dash {

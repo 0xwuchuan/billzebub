@@ -1493,7 +1493,17 @@ def create_app(
         response.headers["Cache-Control"] = "no-store"
         return {"step_up_until": until.isoformat()}
 
-    @app.post("/api/auth/device-token/request-code", status_code=202)
+    @app.post(
+        "/api/auth/device-token/request-code",
+        status_code=202,
+        description=(
+            "Native clients (iOS, Shortcuts, CLI) must send the same browser checks as the "
+            "web app: an Origin header exactly equal to bill's public origin "
+            "(BILLZEBUB_PUBLIC_ORIGIN, e.g. https://bill.wuchuan.xyz), "
+            "Content-Type: application/json, and the header x-billzebub-csrf: bzb-spa. "
+            "Requests must not carry an Authorization header or a __Host-bill_session cookie."
+        ),
+    )
     def bill_device_token_request_code(
         payload: BillSigninRequestCodePayload, request: Request, response: Response
     ) -> dict[str, Any]:
@@ -1522,7 +1532,17 @@ def create_app(
             "expires_in_s": sent.expires_in_s,
         }
 
-    @app.post("/api/auth/device-token/verify-code", status_code=201)
+    @app.post(
+        "/api/auth/device-token/verify-code",
+        status_code=201,
+        description=(
+            "Native clients (iOS, Shortcuts, CLI) must send the same browser checks as the "
+            "web app: an Origin header exactly equal to bill's public origin "
+            "(BILLZEBUB_PUBLIC_ORIGIN, e.g. https://bill.wuchuan.xyz), "
+            "Content-Type: application/json, and the header x-billzebub-csrf: bzb-spa. "
+            "Requests must not carry an Authorization header or a __Host-bill_session cookie."
+        ),
+    )
     def bill_device_token_verify_code(
         payload: DeviceTokenVerifyPayload, request: Request, response: Response
     ) -> dict[str, Any]:

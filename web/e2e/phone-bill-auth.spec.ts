@@ -102,3 +102,96 @@ test("phone 390 app switcher opens as bottom sheet from nav drawer", async ({
   await page.getByRole("button", { name: "Close", exact: true }).tap();
   await expect(dialog).toHaveCount(0);
 });
+
+test("phone 390: Change email lets a corrected address send during the resend cooldown", async ({
+  page,
+}) => {
+  await page.route("https://challenges.cloudflare.com/**", (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: "text/javascript",
+      body: TURNSTILE_STUB,
+    }),
+  );
+  await page.route("**/api/auth/config", (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        platform_auth_enabled: true,
+        turnstile_site_key: "test-site-key",
+        apps_shell_url: "https://apps.wuchuan.xyz",
+        tailscale_header_auth_enabled: true,
+      }),
+    }),
+  );
+  const sentTo: string[] = [];
+  await page.route("**/api/auth/signin/request-code", async (route) => {
+    const body = route.request().postDataJSON() as { email?: string };
+    sentTo.push(body.email ?? "");
+    await route.fulfill({
+      status: 202,
+      contentType: "application/json",
+      body: JSON.stringify({
+        status: "check_email",
+        resend_in_s: 30,
+        expires_in_s: 300,
+      }),
+    });
+  });
+  await page.goto("/signin");
+  await page.getByTestId("turnstile-widget").waitFor();
+  await page.waitForTimeout(100);
+
+  // Turnstile sits between the email field and Send code.
+  const order = await page.evaluate(() => {
+    const email = document.getElementById("bill-signin-email");
+    const widget = document.querySelector('[data-testid="turnstile-widget"]');
+    const button = document.querySelector("button.auth-submit");
+    if (!email || !widget || !button) return "missing";
+    const after = (a: Element, b: Element) =>
+      Boolean(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
+    return after(email, widget) && after(widget, button) ? "ok" : "wrong";
+  });
+  expect(order).toBe("ok");
+
+  await page.getByLabel("Email").fill("typo@example.com");
+  await page.getByRole("button", { name: "Send code" }).tap();
+  await expect(
+    page.getByRole("heading", { name: "Enter your code" }),
+  ).toBeVisible();
+  await expect(page.getByText(/Resend code in 0:/)).toBeVisible();
+  if (SHOTS) {
+    await page.screenshot({
+      path: SHOTS + "/signin-code-turnstile-390.png",
+    });
+  }
+
+  await page.getByRole("button", { name: "‹ Change email" }).tap();
+  const email = page.getByLabel("Email");
+  await email.fill("correct@example.com");
+  const send = page.getByRole("button", { name: "Send code" });
+  await expect(send).toBeEnabled();
+  if (SHOTS) {
+    await page.screenshot({
+      path: SHOTS + "/signin-change-email-cooldown-390.png",
+    });
+  }
+  await send.tap();
+  await expect(
+    page.getByRole("heading", { name: "Enter your code" }),
+  ).toBeVisible();
+  await expect(page.getByText(/Sent to correct@example.com/)).toBeVisible();
+
+  // Enter submits too.
+  await page.getByRole("button", { name: "‹ Change email" }).tap();
+  await page.getByLabel("Email").fill("third@example.com");
+  await expect(page.getByRole("button", { name: "Send code" })).toBeEnabled();
+  await page.getByLabel("Email").press("Enter");
+  await expect(page.getByText(/Sent to third@example.com/)).toBeVisible();
+  expect(sentTo).toEqual([
+    "typo@example.com",
+    "correct@example.com",
+    "third@example.com",
+  ]);
+});

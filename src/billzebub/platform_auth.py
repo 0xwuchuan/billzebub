@@ -411,7 +411,9 @@ class AssertionVerifier:
                 .values(
                     jti=jti,
                     purpose=purpose_label,
-                    expires_at=expires_at,
+                    # Keep the jti until the token can no longer pass the leeway check,
+                    # otherwise pruning would reopen replay between exp and exp + leeway.
+                    expires_at=expires_at + timedelta(seconds=JWT_LEEWAY_S),
                     spent_at=now,
                 )
                 .on_conflict_do_nothing(index_elements=(BillSpentJti.jti,))

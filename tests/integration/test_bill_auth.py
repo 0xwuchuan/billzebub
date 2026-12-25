@@ -1055,3 +1055,50 @@ def test_jwks_unknown_kid_negative_cache_and_clock_leeway(bill_auth_env: dict[st
     )
     with pytest.raises(AssertionVerificationError):
         verifier.verify_bill_assertion(too_old, expected_purpose="signin")
+
+
+def test_jti_replay_after_exp_within_leeway_is_rejected(
+    bill_auth_env: dict[str, Any], database: Database
+) -> None:
+    keys: FakeKeypair = bill_auth_env["keys"]
+    user_id: UUID = bill_auth_env["user_id"]
+    clock = {"now": datetime.now(UTC)}
+    verifier = AssertionVerifier(
+        database=database,
+        jwks=StaticJwksProvider(keys.jwks),
+        issuer=ISSUER,
+        clock=lambda: clock["now"],
+    )
+    replayed = keys.mint(sub=user_id, aud="bill", purpose="signin", exp_delta=timedelta(seconds=5))
+    assert verifier.verify_bill_assertion(replayed, expected_purpose="signin").user_id == user_id
+
+    # Past exp but inside the 30 s leeway: the token still verifies, so its jti must stay spent.
+    clock["now"] = clock["now"] + timedelta(seconds=10)
+    # Another verification runs the opportunistic prune.
+    other = keys.mint(sub=user_id, aud="bill", purpose="signin", exp_delta=timedelta(seconds=60))
+    verifier.verify_bill_assertion(other, expected_purpose="signin")
+    with pytest.raises(AssertionVerificationError, match="replay"):
+        verifier.verify_bill_assertion(replayed, expected_purpose="signin")
+
+    # Past exp + leeway the token itself is rejected.
+    clock["now"] = clock["now"] + timedelta(seconds=30)
+    with pytest.raises(AssertionVerificationError):
+        verifier.verify_bill_assertion(replayed, expected_purpose="signin")
+
+
+def test_public_origin_is_normalized() -> None:
+    assert Settings(public_origin="HTTPS://Bill.Wuchuan.xyz/").public_origin == ORIGIN
+    assert Settings(public_origin="  https://bill.wuchuan.xyz  ").public_origin == ORIGIN
+    assert Settings(public_origin="").public_origin is None
+
+
+def test_device_token_endpoints_document_required_headers() -> None:
+    schema = create_app(Settings()).openapi()
+    for path in (
+        "/api/auth/device-token/request-code",
+        "/api/auth/device-token/verify-code",
+    ):
+        description = schema["paths"][path]["post"]["description"]
+        assert "Origin" in description
+        assert "Content-Type: application/json" in description
+        assert "x-billzebub-csrf: bzb-spa" in description

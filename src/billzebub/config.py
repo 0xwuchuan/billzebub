@@ -91,6 +91,14 @@ class Settings(BaseSettings):
     def normalize_logins(cls, value: tuple[str, ...]) -> tuple[str, ...]:
         return tuple(dict.fromkeys(login.strip().casefold() for login in value if login.strip()))
 
+    @field_validator("public_origin")
+    @classmethod
+    def normalize_public_origin(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        normalized = value.strip().rstrip("/").lower()
+        return normalized or None
+
     @field_validator("platform_owner_email")
     @classmethod
     def normalize_platform_owner_email(cls, value: str | None) -> str | None:
