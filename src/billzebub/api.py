@@ -92,6 +92,8 @@ from billzebub.platform_auth import (
     IdentityRpClient,
     IdentityRpError,
     clear_bill_session_cookie,
+    is_platform_owner_email,
+    platform_owner_gate_applies,
     set_bill_session_cookie,
 )
 from billzebub.recurrings import (
@@ -1366,6 +1368,12 @@ def create_app(
             )
         except AssertionVerificationError:
             raise ProblemError(401, "invalid_assertion", "Sign-in assertion rejected") from None
+        if not is_platform_owner_email(
+            claims.email or verified_rp.email, runtime.settings.platform_owner_email
+        ):
+            raise ProblemError(
+                403, "platform_owner_required", "Bill data is restricted to the owner"
+            )
         cookie_val, sess_rec = sessions.create(
             user_id=claims.user_id,
             email=claims.email or verified_rp.email,
@@ -1506,6 +1514,12 @@ def create_app(
             raise ProblemError(
                 401, "invalid_assertion", "Device-token assertion rejected"
             ) from None
+        if not is_platform_owner_email(
+            claims.email or verified_rp.email, runtime.settings.platform_owner_email
+        ):
+            raise ProblemError(
+                403, "platform_owner_required", "Bill data is restricted to the owner"
+            )
         device_label = payload.device_name.strip()
         if not device_label:
             raise ProblemError(422, "invalid_device_name", "Device name is required")
@@ -2766,6 +2780,60 @@ def create_app(
     )
     app.add_middleware(EnsureAcceptEncodingVary)
     app.add_middleware(RequestTimingMiddleware)
+
+    @app.middleware("http")
+    async def platform_owner_gate(request: Request, call_next: Any) -> Response:
+        """Stopgap: only the configured owner platform identity may use data routes.
+
+        Mirrors owner()'s credential precedence: Authorization, then the
+        bzb_token_session cookie, then __Host-bill_session. Invalid credentials
+        pass through so the route answers 401 as before. Tailscale header auth
+        and owner-created API tokens (platform_user_id is None) are untouched.
+        """
+        if platform_owner_gate_applies(request.url.path):
+            platform_email: str | None = None
+            is_platform = False
+            client_ip = request.client.host if request.client is not None else ""
+            try:
+                if "authorization" in request.headers or "bzb_token_session" in request.cookies:
+                    if runtime.api_tokens is not None:
+                        if "authorization" in request.headers:
+                            scheme, _, plaintext = request.headers["authorization"].partition(" ")
+                            principal = (
+                                runtime.api_tokens.authenticate(plaintext, client_ip)
+                                if scheme.casefold() == "bearer" and plaintext.startswith("bzp_v1_")
+                                else None
+                            )
+                        else:
+                            principal = runtime.api_tokens.authenticate_session(
+                                request.cookies["bzb_token_session"], client_ip
+                            )
+                        if principal is not None and principal.platform_user_id is not None:
+                            is_platform = True
+                            platform_email = principal.owner_login
+                elif BILL_SESSION_COOKIE in request.cookies and runtime.bill_sessions is not None:
+                    session_rec = runtime.bill_sessions.authenticate(
+                        request.cookies[BILL_SESSION_COOKIE]
+                    )
+                    is_platform = True
+                    platform_email = session_rec.email
+            except (ApiTokenAuthenticationError, BillSessionAuthenticationError):
+                is_platform = False
+            if is_platform and not is_platform_owner_email(
+                platform_email, runtime.settings.platform_owner_email
+            ):
+                return JSONResponse(
+                    status_code=403,
+                    content=Problem(
+                        type="https://billzebub.local/problems/platform_owner_required",
+                        title="Bill data is restricted to the owner",
+                        status=403,
+                        detail="platform_owner_required",
+                    ).model_dump(exclude_none=True),
+                    media_type="application/problem+json",
+                    headers={"Cache-Control": "no-store"},
+                )
+        return cast(Response, await call_next(request))
 
     return app
 

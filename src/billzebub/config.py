@@ -45,6 +45,9 @@ class Settings(BaseSettings):
     trust_tailscale_headers: bool = False
     tailscale_header_auth_enabled: bool = True
     tailscale_allowed_logins: tuple[str, ...] = ()
+    # Stopgap until per-user financial scoping: the only platform identity allowed
+    # on bill data routes. Unset means every platform session/device token is denied.
+    platform_owner_email: str | None = None
     development_identity: str | None = None
     identity_service_url: str | None = None
     identity_jwks_url: str | None = None
@@ -87,6 +90,12 @@ class Settings(BaseSettings):
     @classmethod
     def normalize_logins(cls, value: tuple[str, ...]) -> tuple[str, ...]:
         return tuple(dict.fromkeys(login.strip().casefold() for login in value if login.strip()))
+
+    @field_validator("platform_owner_email")
+    @classmethod
+    def normalize_platform_owner_email(cls, value: str | None) -> str | None:
+        normalized = (value or "").strip().casefold()
+        return normalized or None
 
     @field_validator("apple_wallet_timezone")
     @classmethod

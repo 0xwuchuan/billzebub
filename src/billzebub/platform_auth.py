@@ -685,3 +685,26 @@ class BillInternalAccountService:
             "sessions_deleted": int(sessions_deleted or 0),
             "device_tokens_deleted": int(tokens_deleted or 0),
         }
+
+
+def is_platform_owner_email(email: str | None, owner_email: str | None) -> bool:
+    """Fail closed: an unconfigured owner email matches nobody."""
+    if not owner_email:
+        return False
+    return bool(email) and (email or "").strip().casefold() == owner_email.strip().casefold()
+
+
+def platform_owner_gate_applies(path: str) -> bool:
+    """Data routes a non-owner platform identity must not reach.
+
+    Exempt: bill's own auth/session/sign-out endpoints under /api/auth/ and the
+    device-token self-management endpoints (already human-only). Everything else
+    under /api/ is gated, so a new route is covered by default.
+    """
+    if not path.startswith("/api/"):
+        return False
+    if path.startswith("/api/auth/"):
+        return False
+    if path == "/api/v1/device-tokens" or path.startswith("/api/v1/device-tokens/"):
+        return False
+    return True

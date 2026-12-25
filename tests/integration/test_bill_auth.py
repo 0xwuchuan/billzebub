@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, cast
 from uuid import UUID, uuid4
 
 import jwt
@@ -17,7 +17,7 @@ from jwt.algorithms import ECAlgorithm
 from sqlalchemy import select
 
 from billzebub.api import create_app
-from billzebub.api_tokens import ApiTokenManager
+from billzebub.api_tokens import ApiTokenManager, parse_scopes
 from billzebub.config import Environment, Settings
 from billzebub.persistence.database import Database
 from billzebub.persistence.models import ApiToken
@@ -32,6 +32,7 @@ from billzebub.platform_auth import (
     RpRequestCodeResult,
     RpVerifyCodeResult,
     StaticJwksProvider,
+    platform_owner_gate_applies,
 )
 
 pytestmark = pytest.mark.integration
@@ -148,6 +149,7 @@ def bill_auth_env(database: Database, tmp_path: Any) -> dict[str, Any]:
         trust_tailscale_headers=True,
         tailscale_header_auth_enabled=True,
         tailscale_allowed_logins=("owner@example.com",),
+        platform_owner_email="owner@example.com",
         public_origin=ORIGIN,
         identity_issuer=ISSUER,
         turnstile_site_key="test-site-key",
@@ -555,3 +557,211 @@ def test_bill_internal_export_and_delete(bill_auth_env: dict[str, Any]) -> None:
         ).status_code
         == 401
     )
+
+
+OTHER = "someone-else@example.com"
+
+
+def _owner_env(bill_auth_env: dict[str, Any], owner_email: str | None) -> TestClient:
+    base: Settings = bill_auth_env["settings"]
+    settings = base.model_copy(update={"platform_owner_email": owner_email})
+    app = create_app(
+        settings=settings,
+        database=bill_auth_env["database"],
+        api_tokens=bill_auth_env["api_tokens"],
+        bill_sessions=bill_auth_env["sessions"],
+        assertion_verifier=bill_auth_env["verifier"],
+        identity_rp=bill_auth_env["rp"],
+        auth_rate_limiter=AuthRateLimiter(limit=50, window_s=600.0),
+    )
+    return TestClient(app, base_url=ORIGIN)
+
+
+def _session_cookie(bill_auth_env: dict[str, Any], email: str) -> str:
+    sessions: BillSessionManager = bill_auth_env["sessions"]
+    cookie, _ = sessions.create(user_id=uuid4(), email=email, display_name="Test")
+    return cookie
+
+
+def _platform_token(bill_auth_env: dict[str, Any], email: str) -> str:
+    manager: ApiTokenManager = bill_auth_env["api_tokens"]
+    issued = manager.create(
+        email,
+        "device",
+        parse_scopes("read,write"),
+        expires_at=datetime.now(UTC) + timedelta(days=1),
+        device_name="device",
+        platform_user_id=uuid4(),
+        audience="bill",
+    )
+    return issued.plaintext
+
+
+REPRESENTATIVE = [
+    ("GET", "/api/v1/transactions"),
+    ("GET", "/api/v1/financial-accounts"),
+    ("GET", "/api/v1/categories"),
+    ("GET", "/api/v1/whoami"),
+    ("GET", "/api/v1/imports"),
+    ("GET", "/api/v1/reviews"),
+    ("PUT", "/api/v1/transactions/{id}/category"),
+]
+
+
+def test_non_owner_platform_session_gets_403_on_financial_routes(
+    bill_auth_env: dict[str, Any],
+) -> None:
+    client = _owner_env(bill_auth_env, "owner@example.com")
+    client.cookies.set(BILL_SESSION_COOKIE, _session_cookie(bill_auth_env, OTHER))
+    for method, path in REPRESENTATIVE:
+        r = client.request(
+            method, path.replace("{id}", str(uuid4())), headers=CSRF_HEADERS, json={}
+        )
+        assert r.status_code == 403, (method, path, r.status_code)
+        assert r.json()["detail"] == "platform_owner_required"
+    # Its own auth/session endpoints still work.
+    assert client.get("/api/auth/me").status_code == 200
+    assert client.post("/api/auth/signout", headers=CSRF_HEADERS).status_code == 204
+
+
+def test_non_owner_platform_device_token_gets_403(bill_auth_env: dict[str, Any]) -> None:
+    client = _owner_env(bill_auth_env, "owner@example.com")
+    token = _platform_token(bill_auth_env, OTHER)
+    headers = {"Authorization": "Bearer " + token}
+    for method, path in REPRESENTATIVE:
+        r = client.request(method, path.replace("{id}", str(uuid4())), headers=headers, json={})
+        assert r.status_code == 403, (method, path, r.status_code)
+        assert r.json()["detail"] == "platform_owner_required"
+    # Exchanged into a browser token session, still denied.
+    ts = client.post("/api/auth/token-session", headers=headers)
+    assert ts.status_code == 201
+    r = client.get("/api/v1/transactions")
+    assert r.status_code == 403
+    assert r.json()["detail"] == "platform_owner_required"
+
+
+def test_owner_platform_session_and_token_get_200(bill_auth_env: dict[str, Any]) -> None:
+    client = _owner_env(bill_auth_env, "Owner@Example.com")
+    assert _sign_in(client).status_code == 200
+    for path in ("/api/v1/transactions", "/api/v1/financial-accounts", "/api/v1/whoami"):
+        assert client.get(path).status_code == 200, path
+    anon = TestClient(client.app, base_url=ORIGIN)
+    token = _platform_token(bill_auth_env, "owner@example.com")
+    headers = {"Authorization": "Bearer " + token}
+    for path in ("/api/v1/transactions", "/api/v1/financial-accounts", "/api/v1/whoami"):
+        assert anon.get(path, headers=headers).status_code == 200, path
+
+
+def test_tailscale_owner_and_owner_api_token_unaffected(bill_auth_env: dict[str, Any]) -> None:
+    for configured in ("owner@example.com", None):
+        client = _owner_env(bill_auth_env, configured)
+        ts_headers = {"Tailscale-User-Login": "owner@example.com", "Tailscale-User-Name": "Owner"}
+        for path in ("/api/v1/transactions", "/api/v1/financial-accounts", "/api/v1/whoami"):
+            assert client.get(path, headers=ts_headers).status_code == 200, (configured, path)
+        manager: ApiTokenManager = bill_auth_env["api_tokens"]
+        issued = manager.create(
+            "owner@example.com",
+            "cli",
+            parse_scopes("read,write"),
+            expires_at=datetime.now(UTC) + timedelta(days=1),
+        )
+        for path in ("/api/v1/transactions", "/api/v1/financial-accounts"):
+            r = client.get(path, headers={"Authorization": "Bearer " + issued.plaintext})
+            assert r.status_code == 200, (configured, path)
+
+
+def test_unconfigured_owner_denies_every_platform_identity(bill_auth_env: dict[str, Any]) -> None:
+    client = _owner_env(bill_auth_env, None)
+    client.cookies.set(BILL_SESSION_COOKIE, _session_cookie(bill_auth_env, "owner@example.com"))
+    assert client.get("/api/v1/transactions").status_code == 403
+    anon = TestClient(client.app, base_url=ORIGIN)
+    token = _platform_token(bill_auth_env, "owner@example.com")
+    assert (
+        anon.get("/api/v1/transactions", headers={"Authorization": "Bearer " + token}).status_code
+        == 403
+    )
+    anon.post(
+        "/api/auth/signin/request-code",
+        json={"email": "owner@example.com", "turnstile_token": "ok"},
+        headers=CSRF_HEADERS,
+    )
+    r = anon.post(
+        "/api/auth/signin/verify-code",
+        json={"email": "owner@example.com", "code": "482913"},
+        headers=CSRF_HEADERS,
+    )
+    assert r.status_code == 403
+
+
+def test_non_owner_cannot_be_issued_session_or_device_token(bill_auth_env: dict[str, Any]) -> None:
+    client = _owner_env(bill_auth_env, "owner@example.com")
+    rp = bill_auth_env["rp"]
+    rp.override_assertion = bill_auth_env["keys"].mint(
+        sub=uuid4(), aud="bill", purpose="signin", email=OTHER
+    )
+    client.post(
+        "/api/auth/signin/request-code",
+        json={"email": OTHER, "turnstile_token": "ok"},
+        headers=CSRF_HEADERS,
+    )
+    r = client.post(
+        "/api/auth/signin/verify-code",
+        json={"email": OTHER, "code": "482913"},
+        headers=CSRF_HEADERS,
+    )
+    assert r.status_code == 403
+    assert "set-cookie" not in {k.casefold() for k in r.headers}
+    rp.override_assertion = bill_auth_env["keys"].mint(
+        sub=uuid4(), aud="bill", purpose="device_token", email=OTHER
+    )
+    r = client.post(
+        "/api/auth/device-token/verify-code",
+        json={"email": OTHER, "code": "482913", "device_name": "phone"},
+    )
+    assert r.status_code == 403
+    assert "token" not in r.json()
+
+
+def test_every_non_auth_api_route_is_gated_for_non_owner_platform_session(
+    bill_auth_env: dict[str, Any],
+) -> None:
+    import re
+
+    from fastapi import FastAPI
+    from fastapi.routing import APIRoute, iter_route_contexts
+
+    client = _owner_env(bill_auth_env, "owner@example.com")
+    client.cookies.set(BILL_SESSION_COOKIE, _session_cookie(bill_auth_env, OTHER))
+    checked = 0
+    exempt: set[str] = set()
+    app = cast(FastAPI, client.app)
+    for route in iter_route_contexts(app.routes):
+        if not isinstance(route.original_route, APIRoute):
+            continue
+        path = str(route.path)
+        if not path.startswith("/api/"):
+            continue
+        if not platform_owner_gate_applies(path):
+            exempt.add(path)
+            continue
+        concrete = re.sub(r"[{][^}]+[}]", str(uuid4()), path)
+        for method in route.methods or ():
+            r = client.request(method, concrete, headers=CSRF_HEADERS, json={})
+            assert r.status_code == 403, (method, path, r.status_code, r.text[:200])
+            assert r.json()["detail"] == "platform_owner_required", (method, path)
+            checked += 1
+    assert checked > 40
+    assert exempt == {
+        "/api/auth/config",
+        "/api/auth/me",
+        "/api/auth/signin/request-code",
+        "/api/auth/signin/verify-code",
+        "/api/auth/signout",
+        "/api/auth/step-up/request-code",
+        "/api/auth/step-up/verify-code",
+        "/api/auth/device-token/request-code",
+        "/api/auth/device-token/verify-code",
+        "/api/auth/token-session",
+        "/api/v1/device-tokens",
+        "/api/v1/device-tokens/{token_id}/revoke",
+    }
