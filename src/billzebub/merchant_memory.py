@@ -208,6 +208,8 @@ def rule_for_counterparty(session: Session, counterparty: str) -> MemoryRule | N
         select(MerchantCategoryMemory).where(MerchantCategoryMemory.normalized_key == key)
     )
     if row is None:
+        row = _legacy_doubled_rule(session, key)
+    if row is None:
         return None
     category = session.get(Category, row.category_id)
     if (
@@ -222,6 +224,27 @@ def rule_for_counterparty(session: Session, counterparty: str) -> MemoryRule | N
         category_name=category.name,
         source=row.source,
     )
+
+
+def _legacy_doubled_rule(session: Session, key: str) -> MerchantCategoryMemory | None:
+    """A rule stored before doubled Wallet keys ("tada tada") were collapsed to "tada".
+
+    Only an unambiguous legacy row counts; the next refresh rewrites it under
+    the collapsed key.
+    """
+    doubled = f"{key} {key}"
+    legacy = [
+        row
+        for row in session.scalars(
+            select(MerchantCategoryMemory).where(
+                MerchantCategoryMemory.normalized_key.in_((doubled, f"{doubled} {doubled}"))
+            )
+        )
+        if row.normalized_key in (doubled, f"{doubled} {doubled}")
+    ]
+    if len({row.category_id for row in legacy}) != 1:
+        return None
+    return legacy[0]
 
 
 def list_memory_rules(session: Session) -> tuple[MemoryRule, ...]:

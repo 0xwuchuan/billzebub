@@ -65,6 +65,7 @@ _STATUS_TRANSITIONS: dict[str, frozenset[str]] = {
 _STATUS_RANK = {"active": 0, "paused": 1, "ended": 2, "dismissed": 3, "proposed": 4}
 _CURRENCY_PATTERN = re.compile(r"^[A-Z]{3}$")
 _TOKEN_PATTERN = re.compile(r"[a-z0-9]+")
+_WALLET_SEPARATOR = " — "
 # Letter prefix, a digit, then a long tail: ``p45ae6bd59``, not ``7eleven``.
 _OPAQUE_REF_PATTERN = re.compile(r"^[a-z]*\d[a-z0-9]{6,}$")
 _MERCHANT_LETTER_RUN = re.compile(r"[a-z]{4,}")
@@ -258,6 +259,16 @@ def normalize_counterparty(value: str) -> str:
         and len(token) > 1
         and not _is_opaque_charge_ref(token)
     ]
+    # Apple Wallet Claims store "merchant — name". When both fields carry the
+    # same merchant ("TADA — TADA") the key doubles it ("tada tada") and misses
+    # the statement form ("tada"). Keep one copy when both sides agree.
+    merchant, separator, name = value.partition(_WALLET_SEPARATOR)
+    if (
+        separator
+        and merchant.strip()
+        and normalize_counterparty(merchant) == (normalize_counterparty(name))
+    ):
+        tokens = tokens[: len(tokens) // 2] if len(tokens) % 2 == 0 else tokens
     return " ".join(tokens)[:300]
 
 

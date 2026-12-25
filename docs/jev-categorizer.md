@@ -8,7 +8,8 @@ The **NAS worker** is the production auto-categorizer. After statement confirmat
 
 1. **Owner** — explicit categorization in the owner workspace. That decision is evidence for merchant memory.
 2. **Merchant memory** — before Jev, an unambiguous `merchant_category_memory` row for `normalize_counterparty(counterparty)` is applied with reason `merchant_memory` and Jev is not called. One owner Category wins over any Jev seed. Several owner Categories, or several Jev Categories with no owner decision, leave no row.
-3. **Worker Jev** — inline after Reconciliation confirmations and after a new claim-only provisional Apple Wallet Real-time Claim, then a daily NAS catch-up for leftovers (including those Claims and Wallet-originated Transactions).
+3. **SG transport rules** — after merchant memory and before Jev, a deterministic token table maps TADA, Grab rides (not GrabFood, GrabMart, or other non-ride Grab), Gojek, ComfortDelGro/CDG, Zig, Ryde, SimplyGo, SMRT, SBS Transit, and TransitLink to Transport, or to its Taxi/Rideshare or Public transport child when that child exists. The hit is recorded in `jev_categorization_attempt` with model `sg_transport_rule:<rule>` and applied with reason `sg_transport_rule`. Jev is not called.
+4. **Worker Jev** — inline after Reconciliation confirmations and after a new claim-only provisional Apple Wallet Real-time Claim, then a daily NAS catch-up for leftovers (including those Claims and Wallet-originated Transactions).
 
 Jev seeds memory only from applies whose confidence is at least 0.9 and whose Category is still the current one. A later owner correction replaces that seed. There is no keyword scorer, Codex runner, or forge webhook.
 
