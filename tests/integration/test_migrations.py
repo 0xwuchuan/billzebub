@@ -60,3 +60,17 @@ def test_migrations_can_downgrade_to_phase_1_and_reapply(database: Database) -> 
     assert "counterparty_category_map" not in inspect(database.engine).get_table_names()
     columns = {column["name"] for column in inspect(database.engine).get_columns("extraction")}
     assert "dismissed_at" in columns
+
+
+@pytest.mark.integration
+def test_journal_transaction_version_index_upgrades_and_downgrades(database: Database) -> None:
+    config = Config("alembic.ini")
+
+    def indexes() -> set[str]:
+        return {str(index["name"]) for index in inspect(database.engine).get_indexes("journal")}
+
+    assert "ix_journal_transaction_version_id" in indexes()
+    command.downgrade(config, "0020")
+    assert "ix_journal_transaction_version_id" not in indexes()
+    command.upgrade(config, "head")
+    assert "ix_journal_transaction_version_id" in indexes()

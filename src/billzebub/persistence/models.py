@@ -774,6 +774,7 @@ class Journal(Base):
     )
 
     __table_args__ = (
+        Index("ix_journal_transaction_version_id", "transaction_version_id"),
         CheckConstraint(
             "journal_type IN ('confirmation', 'correction_reversal', "
             "'correction_replacement', 'offset_allocation')",
