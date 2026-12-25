@@ -65,6 +65,7 @@ _STATUS_TRANSITIONS: dict[str, frozenset[str]] = {
 _STATUS_RANK = {"active": 0, "paused": 1, "ended": 2, "dismissed": 3, "proposed": 4}
 _CURRENCY_PATTERN = re.compile(r"^[A-Z]{3}$")
 _TOKEN_PATTERN = re.compile(r"[a-z0-9]+")
+_WALLET_SEPARATOR = " — "
 # Letter prefix, a digit, then a long tail: ``p45ae6bd59``, not ``7eleven``.
 _OPAQUE_REF_PATTERN = re.compile(r"^[a-z]*\d[a-z0-9]{6,}$")
 _MERCHANT_LETTER_RUN = re.compile(r"[a-z]{4,}")
@@ -241,6 +242,13 @@ def _is_opaque_charge_ref(token: str) -> bool:
     return any(character.isalpha() for character in token) and digit_count >= 3
 
 
+def _wallet_side(value: str) -> str:
+    """Casefold and collapse whitespace, keeping digits and every other token."""
+    return " ".join(
+        unicodedata.normalize("NFKD", value).encode("ascii", "ignore").decode().casefold().split()
+    )
+
+
 def normalize_counterparty(value: str) -> str:
     """Fold a merchant label into the cluster and match key.
 
@@ -258,6 +266,14 @@ def normalize_counterparty(value: str) -> str:
         and len(token) > 1
         and not _is_opaque_charge_ref(token)
     ]
+    # Apple Wallet Claims store "merchant — name". When both fields carry the
+    # same merchant ("TADA — TADA") the key doubles it ("tada tada") and misses
+    # the statement form ("tada"). Keep one copy only when both sides are the
+    # same text, compared before digit tokens are dropped, so "Shop — Shop 2"
+    # stays distinct from "Shop".
+    merchant, separator, name = value.partition(_WALLET_SEPARATOR)
+    if separator and merchant.strip() and _wallet_side(merchant) == _wallet_side(name):
+        return normalize_counterparty(merchant)
     return " ".join(tokens)[:300]
 
 

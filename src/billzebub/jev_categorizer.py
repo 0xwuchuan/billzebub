@@ -46,7 +46,7 @@ from billzebub.jev_attempts import (
     proposal_from_jev_error,
     record_jev_attempt,
 )
-from billzebub.jev_context import similar_confirmed
+from billzebub.jev_context import derived_for_claim, derived_for_transaction, similar_confirmed
 from billzebub.merchant_memory import (
     MEMORY_REASON,
     is_memory_excluded,
@@ -79,6 +79,12 @@ from billzebub.reviews import (
     ReviewCondition,
     ReviewInbox,
     ReviewSeverity,
+)
+from billzebub.transport_rules import (
+    RULE_MODEL,
+    RULE_REASON,
+    match_transport_rule,
+    resolve_transport_category,
 )
 
 if TYPE_CHECKING:
@@ -568,6 +574,9 @@ class JevCategorizer:
                 remembered = self._apply_merchant_memory(session, snapshot)
                 if remembered is not None:
                     return remembered
+                ruled = self._apply_transport_rule(session, snapshot)
+                if ruled is not None:
+                    return ruled
                 if self._proposer is None:
                     return None
                 subject = subject_from_snapshot(snapshot)
@@ -578,6 +587,7 @@ class JevCategorizer:
                         subject,
                         exclude_transaction_id=snapshot.id,
                     ),
+                    derived=derived_for_transaction(session, snapshot.id),
                 )
                 try:
                     proposal = self._propose_for_subject(session, subject)
@@ -632,6 +642,10 @@ class JevCategorizer:
                 return None
             subject = subject_from_claim(claim, timezone=self._reporting_timezone)
             remembered = rule_for_counterparty(session, subject.counterparty)
+            if remembered is None:
+                ruled_claim = self._apply_claim_transport_rule(session, claim, subject)
+                if ruled_claim is not None:
+                    return ruled_claim
             if remembered is not None:
                 self._apply_claim_category(
                     session,
@@ -650,6 +664,7 @@ class JevCategorizer:
             subject = replace(
                 subject,
                 similar_confirmed_transactions=similar_confirmed(session, subject),
+                derived=derived_for_claim(session, claim),
             )
             try:
                 proposal = self._propose_for_subject(session, subject)
@@ -697,6 +712,83 @@ class JevCategorizer:
             )
         except OwnerTransactionActionError as error:
             raise CategorizerError(str(error)) from error
+
+    def _transport_target(
+        self, session: Session, counterparty: str
+    ) -> tuple[str, UUID, str] | None:
+        rule = match_transport_rule(counterparty)
+        if rule is None:
+            return None
+        target = resolve_transport_category(rule, self._active_categories(session))
+        if target is None:
+            return None
+        return target.rule_id, target.category_id, target.category_name
+
+    @staticmethod
+    def _rule_proposal(rule_id: str, category_id: UUID, category_name: str) -> Proposal:
+        return Proposal(
+            action="apply",
+            category_id=category_id,
+            category_name=category_name,
+            confidence=Decimal("1"),
+            model=f"{RULE_MODEL}:{rule_id}",
+            choice=f"{RULE_REASON}:{rule_id}",
+        )
+
+    def _apply_transport_rule(
+        self,
+        session: Session,
+        snapshot: TransactionSnapshot,
+    ) -> TransactionSnapshot | None:
+        """Apply a deterministic SG transport rule and record the hit for audit."""
+        if is_memory_excluded(session, snapshot.id):
+            return None
+        target = self._transport_target(session, snapshot.counterparty)
+        if target is None:
+            return None
+        rule_id, category_id, category_name = target
+        subject = subject_from_snapshot(snapshot)
+        try:
+            updated = self._actions.categorize_in_session(
+                session,
+                OwnerCategorizationCommand(
+                    transaction_id=snapshot.id,
+                    expected_version=snapshot.version,
+                    category_id=category_id,
+                    actor_id=self._system_actor_id(session),
+                    reason=RULE_REASON,
+                ),
+            )
+        except OwnerTransactionActionError as error:
+            raise CategorizerError(str(error)) from error
+        record_jev_attempt(
+            session,
+            transaction_id=snapshot.id,
+            subject=subject,
+            proposal=self._rule_proposal(rule_id, category_id, category_name),
+        )
+        logger.info(
+            "transport rule hit rule=%s transaction_id=%s",
+            rule_id,
+            snapshot.id,
+        )
+        return updated
+
+    def _apply_claim_transport_rule(
+        self,
+        session: Session,
+        claim: Claim,
+        subject: JevSubject,
+    ) -> UUID | None:
+        target = self._transport_target(session, subject.counterparty)
+        if target is None:
+            return None
+        rule_id, category_id, category_name = target
+        proposal = self._rule_proposal(rule_id, category_id, category_name)
+        self._apply_claim_category(session, claim, proposal)
+        record_jev_attempt(session, claim_id=claim.id, subject=subject, proposal=proposal)
+        logger.info("transport rule hit rule=%s claim_id=%s", rule_id, claim.id)
+        return category_id
 
     def _propose_for_subject(self, session: Session, subject: JevSubject) -> Proposal:
         if self._proposer is None:

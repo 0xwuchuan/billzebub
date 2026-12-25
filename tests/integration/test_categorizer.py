@@ -1,4 +1,5 @@
 from collections.abc import Sequence
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from uuid import UUID
@@ -604,7 +605,7 @@ def test_worker_jev_categorizes_claim_only_wallet_rows_and_reconcile_carries_it(
     assert applied == gifts.id
     assert again is None
     assert len(proposer.subjects) == 1
-    assert proposer.subjects[0] == JevSubject(
+    assert replace(proposer.subjects[0], derived=None) == JevSubject(
         counterparty="SYNTHETIC COFFEE",
         amount="-12.34",
         currency="SGD",

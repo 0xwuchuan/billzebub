@@ -8,7 +8,8 @@ The **NAS worker** is the production auto-categorizer. After statement confirmat
 
 1. **Owner** — explicit categorization in the owner workspace. That decision is evidence for merchant memory.
 2. **Merchant memory** — before Jev, an unambiguous `merchant_category_memory` row for `normalize_counterparty(counterparty)` is applied with reason `merchant_memory` and Jev is not called. One owner Category wins over any Jev seed. Several owner Categories, or several Jev Categories with no owner decision, leave no row.
-3. **Worker Jev** — inline after Reconciliation confirmations and after a new claim-only provisional Apple Wallet Real-time Claim, then a daily NAS catch-up for leftovers (including those Claims and Wallet-originated Transactions).
+3. **SG transport rules** — after merchant memory and before Jev, a deterministic token table maps TADA, explicit Grab ride forms (`GRAB* RIDE`/`TRANSPORT`/`CAR`/`TAXI`, GrabCar, GrabTaxi, GrabHitch; not a bare `GRAB`, Grab Pay, GrabFood, GrabMart, Grab Rentals, Grab Insure, or Grab for Business), Gojek, ComfortDelGro/CDG taxi or cab forms (not Driving Centre, Engineering, or Rent-A-Car), the exact merchant Zig, Ryde, SimplyGo or `SIMPLY GO`, SMRT except SMRT Retail, SBS Transit, and TransitLink to Transport, or to its Taxi/Rideshare or Public transport child when that child exists (SMRT Taxis goes to Taxi/Rideshare). Transactions the owner excluded from a merchant group apply skip the rule, as they skip merchant memory. The hit is recorded in `jev_categorization_attempt` with model `sg_transport_rule:<rule>` and applied with reason `sg_transport_rule`. Jev is not called.
+4. **Worker Jev** — inline after Reconciliation confirmations and after a new claim-only provisional Apple Wallet Real-time Claim, then a daily NAS catch-up for leftovers (including those Claims and Wallet-originated Transactions).
 
 Jev seeds memory only from applies whose confidence is at least 0.9 and whose Category is still the current one. A later owner correction replaces that seed. There is no keyword scorer, Codex runner, or forge webhook.
 
@@ -35,7 +36,7 @@ Each row is append-only and uses the same agent-safe snapshot sent to TypeSafe (
 | `transaction_id` | Opaque Transaction id, or null when the subject is a Claim |
 | `claim_id` | Opaque Claim id for a claim-only provisional, or null for a Transaction |
 | `attempted_at` | When the worker finished the propose |
-| `model` | Jev model, default `jev-1.13.0` |
+| `model` | Jev model, default `jev-1.16.0` |
 | `counterparty`, `amount`, `currency`, `effective_date`, `kind` | State snapshot sent to TypeSafe |
 | `choice` | Raw Choice string, including its original spacing, or null when undetermined |
 | `choice_confidence`, `noul` | Choice confidence is a unit-interval score, or null. `noul` is unused (null / omitted); the evidence Noul question is no longer asked. |
@@ -124,7 +125,7 @@ Then append to `/volume1/docker/billzebub/runtime.env` (already mode `0600`):
 ```bash
 TYPESAFE_API_KEY_FILE=/run/secrets/typesafe-api-key
 BILLZEBUB_JEV_MIN_CONFIDENCE=0.5
-BILLZEBUB_JEV_MODEL=jev-1.13.0
+BILLZEBUB_JEV_MODEL=jev-1.16.0
 ```
 
 `TYPESAFE_API_KEY` (plaintext in `runtime.env`) is accepted if a file is inconvenient. `BILLZEBUB_TYPESAFE_API_KEY` / `_FILE` are aliases. Recreate the worker so it reloads env (env-only; no migration):
@@ -137,7 +138,7 @@ The worker image includes `typesafe-sdk`. It joins the Compose `egress` network 
 
 ## Optional ops CLI (not production)
 
-Pin `jev-1.13.0` (override with `BILLZEBUB_JEV_MODEL`). From a Billzebub checkout, not as a substitute for the worker:
+Pin `jev-1.16.0` (override with `BILLZEBUB_JEV_MODEL`). From a Billzebub checkout, not as a substitute for the worker:
 
 ```bash
 export BILLZEBUB_API_BASE="https://rafiki.tail7c684e.ts.net"
@@ -157,7 +158,7 @@ The CLI still needs an agent token with `agent:read` and `agent:categorize`. Iss
 |---|---|---|
 | `TYPESAFE_API_KEY` | one of key or file | TypeSafe API key. Never commit, log, or pass as a CLI flag. |
 | `TYPESAFE_API_KEY_FILE` | one of key or file | Path to a regular mode-`0600` file containing the TypeSafe key. Prefer this on rafiki at `/run/secrets/typesafe-api-key`. |
-| `BILLZEBUB_JEV_MODEL` | no | Default `jev-1.13.0`. |
+| `BILLZEBUB_JEV_MODEL` | no | Default `jev-1.16.0`. |
 | `BILLZEBUB_JEV_MIN_CONFIDENCE` | no | Default `0.5`. Below this, the Review is left pending. |
 | `BILLZEBUB_JEV_TIMEOUT_SECONDS` | no | Per-System-One timeout. Default `30`. |
 | `BILLZEBUB_JEV_CATCHUP_HOUR` | no | Local hour for daily catch-up. Default `21`. |

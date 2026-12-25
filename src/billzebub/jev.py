@@ -25,10 +25,20 @@ from billzebub.agent_mcp import McpRequestError, assert_agent_safe
 from billzebub.jev_hierarchy import catalog_choices, resolve_catalog_choice
 from billzebub.recurrings import normalize_counterparty
 
-DEFAULT_MODEL = "jev-1.13.0"
+DEFAULT_MODEL = "jev-1.16.0"
 DEFAULT_MIN_CONFIDENCE = Decimal("0.5")
 DEFAULT_TIMEOUT_SECONDS = 30.0
 CHOICE_QUESTION = "category"
+JEV_INSTRUCTIONS = (
+    "Choose exactly one existing catalog Category for this Singapore Expense or Cash Withdrawal. "
+    "similar_confirmed_transactions lists earlier categorized spends: entries labelled "
+    "owner_confirmed were categorized by the account owner, and entries labelled jev_applied were "
+    "decided only by an earlier automatic categorization. Prefer owner_confirmed history, "
+    "especially for the same normalized_counterparty, over jev_applied history. Use each option's "
+    "description, which names Singapore merchants and examples for that Category, together with "
+    "the merchant, source_channel, account_kind, institution, local_time_bucket, local_weekday, "
+    "and any original_amount and original_currency for foreign spend."
+)
 UNCATEGORIZED_NAME = "uncategorized"
 MAX_CHOICE_OPTIONS = 255
 SKIP_LOW_CONFIDENCE = "low_confidence"
@@ -73,6 +83,21 @@ class SimilarConfirmed:
     currency: str
     kind: str
     category: str
+    date: str = ""
+    source: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class JevDerivedState:
+    """Derived labels about where and when a spend happened. No ids, no raw descriptions."""
+
+    source_channel: str | None = None
+    account_kind: str | None = None
+    institution: str | None = None
+    local_time_bucket: str | None = None
+    local_weekday: str | None = None
+    original_amount: str | None = None
+    original_currency: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -85,6 +110,7 @@ class JevSubject:
     effective_date: str
     kind: str
     similar_confirmed_transactions: tuple[SimilarConfirmed, ...] = ()
+    derived: JevDerivedState | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -206,10 +232,25 @@ def jev_state(subject: JevSubject) -> dict[str, Any]:
         "effective_date": subject.effective_date,
         "kind": subject.kind,
     }
+    derived = subject.derived
+    if derived is not None:
+        for key in (
+            "source_channel",
+            "account_kind",
+            "institution",
+            "local_time_bucket",
+            "local_weekday",
+            "original_amount",
+            "original_currency",
+        ):
+            value = getattr(derived, key)
+            if value:
+                state[key] = value
     similar = subject.similar_confirmed_transactions[:10]
     if similar:
-        state["similar_confirmed_transactions"] = [
-            {
+        examples: list[dict[str, Any]] = []
+        for item in similar:
+            example: dict[str, Any] = {
                 "counterparty": item.counterparty,
                 "normalized_counterparty": item.normalized_counterparty,
                 "amount": item.amount,
@@ -217,8 +258,12 @@ def jev_state(subject: JevSubject) -> dict[str, Any]:
                 "kind": item.kind,
                 "category": item.category,
             }
-            for item in similar
-        ]
+            if item.date:
+                example["date"] = item.date
+            if item.source:
+                example["source"] = item.source
+            examples.append(example)
+        state["similar_confirmed_transactions"] = examples
     return state
 
 
@@ -255,9 +300,7 @@ def _choice_description(category: JevCategory, label: str) -> str:
 def jev_questions(categories: Sequence[JevCategory]) -> dict[str, Choice]:
     return {
         CHOICE_QUESTION: Choice(
-            instructions=(
-                "Choose exactly one existing catalog Category for this Expense or Cash Withdrawal."
-            ),
+            instructions=JEV_INSTRUCTIONS,
             criteria=choice_criteria(categories),
         ),
     }
