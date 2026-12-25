@@ -7,7 +7,7 @@ import tempfile
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import Any, Literal, Protocol, cast
@@ -31,8 +31,11 @@ from billzebub.api_tokens import (
     ApiTokenManager,
     ApiTokenPrincipal,
     ApiTokenRateLimiter,
+    ApiTokenRecord,
     ApiTokenScope,
+    IssuedApiToken,
     allowed_owner,
+    parse_scopes,
 )
 from billzebub.apple_wallet import AppleWalletCaptureOutcome, AppleWalletIngestion
 from billzebub.artifact_capture import ArtifactCapture
@@ -75,6 +78,22 @@ from billzebub.payment_api import AccountPatch, patch_account, push_router
 from billzebub.persistence.database import Database
 from billzebub.persistence.models import AuditActorKind, FinancialAccountKind
 from billzebub.phase_timing import phase
+from billzebub.platform_auth import (
+    BILL_SESSION_COOKIE,
+    AssertionVerificationError,
+    AssertionVerifier,
+    AuthRateLimiter,
+    BillInternalAccountService,
+    BillSessionAuthenticationError,
+    BillSessionManager,
+    BillSessionRecord,
+    HttpIdentityRpClient,
+    HttpJwksProvider,
+    IdentityRpClient,
+    IdentityRpError,
+    clear_bill_session_cookie,
+    set_bill_session_cookie,
+)
 from billzebub.recurrings import (
     RecurringConflictError,
     RecurringCreate,
@@ -170,7 +189,11 @@ TOKEN_ROUTE_SCOPES: dict[tuple[str, str], ApiTokenScope] = {
 # Responses under these prefixes can carry credentials: token-session cookies,
 # issued or rotated integration tokens, token prefixes. They are never gzipped so
 # compressed lengths cannot leak them (BREACH).
-UNCOMPRESSED_CREDENTIAL_PREFIXES: tuple[str, ...] = ("/api/auth/", "/api/v1/tokens")
+UNCOMPRESSED_CREDENTIAL_PREFIXES: tuple[str, ...] = (
+    "/api/auth/",
+    "/api/v1/tokens",
+    "/api/v1/device-tokens",
+)
 
 HUMAN_ONLY_ROUTES: frozenset[tuple[str, str]] = frozenset(
     {
@@ -192,6 +215,9 @@ HUMAN_ONLY_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("DELETE", "/api/v1/push-subscriptions/{subscription_id}"),
         # Sends a device notification.
         ("POST", "/api/v1/push-subscriptions/{subscription_id}/test"),
+        # Device-token listing and revocation are human-only (never callable by a device token).
+        ("GET", "/api/v1/device-tokens"),
+        ("POST", "/api/v1/device-tokens/{token_id}/revoke"),
     }
 )
 
@@ -204,6 +230,24 @@ class ApiTokenRuntime(Protocol):
     def create_session(self, token_id: UUID) -> tuple[str, datetime]: ...
 
     def revoke_session(self, cookie_value: str) -> None: ...
+
+    def create(
+        self,
+        owner_login: str,
+        name: str,
+        scopes: frozenset[ApiTokenScope],
+        expires_at: datetime | None = None,
+        *,
+        device_name: str | None = None,
+        platform_user_id: UUID | None = None,
+        audience: str | None = None,
+    ) -> IssuedApiToken: ...
+
+    def list_for_owner(
+        self, owner_login: str, *, include_revoked: bool = False
+    ) -> tuple[ApiTokenRecord, ...]: ...
+
+    def revoke_for_owner(self, token_id: UUID, owner_login: str) -> bool: ...
 
 
 class ImportCatalogRuntime(Protocol):
@@ -818,6 +862,37 @@ class Runtime:
     account_aliases: AccountAliasRuntime | None
     apple_wallet_ingestion: AppleWalletRuntime | None
     recurrings: RecurringCatalogRuntime | None
+    bill_sessions: BillSessionManager | None
+    assertion_verifier: AssertionVerifier | None
+    identity_rp: IdentityRpClient | None
+    auth_rate_limiter: AuthRateLimiter
+    bill_internal_account: BillInternalAccountService | None
+
+
+class BillSigninRequestCodePayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    email: str = Field(min_length=3, max_length=320)
+    turnstile_token: str | None = Field(default=None, max_length=4096)
+
+
+class BillSigninVerifyCodePayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    email: str = Field(min_length=3, max_length=320)
+    code: str = Field(min_length=1, max_length=16)
+
+
+class BillStepUpVerifyPayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    code: str = Field(min_length=1, max_length=16)
+
+
+class DeviceTokenVerifyPayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    email: str = Field(min_length=3, max_length=320)
+    code: str = Field(min_length=1, max_length=16)
+    device_name: str = Field(min_length=1, max_length=120)
+    scopes: list[str] | None = Field(default=None, max_length=4)
+    expires_in_days: int = Field(default=90, ge=1, le=365)
 
 
 def create_app(
@@ -837,6 +912,11 @@ def create_app(
     apple_wallet_ingestion: AppleWalletRuntime | None = None,
     recurrings: RecurringCatalogRuntime | None = None,
     api_tokens: ApiTokenRuntime | None = None,
+    bill_sessions: BillSessionManager | None = None,
+    assertion_verifier: AssertionVerifier | None = None,
+    identity_rp: IdentityRpClient | None = None,
+    auth_rate_limiter: AuthRateLimiter | None = None,
+    bill_internal_account: BillInternalAccountService | None = None,
 ) -> FastAPI:
     """Build the HTTP process without creating hidden global dependencies."""
     resolved_settings = settings or Settings()
@@ -855,6 +935,10 @@ def create_app(
     resolved_account_aliases = account_aliases
     resolved_apple_wallet_ingestion = apple_wallet_ingestion
     resolved_recurrings = recurrings
+    resolved_bill_sessions = bill_sessions
+    resolved_assertion_verifier = assertion_verifier
+    resolved_identity_rp = identity_rp
+    resolved_bill_internal_account = bill_internal_account
     if isinstance(resolved_database, Database):
         resolved_catalog = resolved_catalog or ImportCatalog(resolved_database)
         resolved_category_catalog = resolved_category_catalog or CategoryCatalog(resolved_database)
@@ -895,6 +979,19 @@ def create_app(
             resolved_account_aliases = FinancialAccountAliases(resolved_database)
         if resolved_recurrings is None:
             resolved_recurrings = Recurrings(resolved_database)
+        if resolved_bill_sessions is None:
+            resolved_bill_sessions = BillSessionManager(resolved_database)
+        if resolved_bill_internal_account is None:
+            resolved_bill_internal_account = BillInternalAccountService(resolved_database)
+        if (
+            resolved_assertion_verifier is None
+            and resolved_settings.resolved_identity_jwks_url is not None
+        ):
+            resolved_assertion_verifier = AssertionVerifier(
+                database=resolved_database,
+                jwks=HttpJwksProvider(resolved_settings.resolved_identity_jwks_url),
+                issuer=resolved_settings.identity_issuer,
+            )
         if (
             resolved_apple_wallet_ingestion is None
             and resolved_settings.apple_wallet_timezone is not None
@@ -912,6 +1009,15 @@ def create_app(
                 timezone=ZoneInfo(resolved_settings.apple_wallet_timezone),
                 on_accepted_claim=enqueue_accepted_claim(JobQueue(resolved_database)),
             )
+    if (
+        resolved_identity_rp is None
+        and resolved_settings.identity_service_url is not None
+        and resolved_settings.identity_client_secret_value is not None
+    ):
+        resolved_identity_rp = HttpIdentityRpClient(
+            resolved_settings.identity_service_url,
+            resolved_settings.identity_client_secret_value,
+        )
     runtime = Runtime(
         settings=resolved_settings,
         database=resolved_database,
@@ -932,6 +1038,12 @@ def create_app(
         account_aliases=resolved_account_aliases,
         apple_wallet_ingestion=resolved_apple_wallet_ingestion,
         recurrings=resolved_recurrings,
+        bill_sessions=resolved_bill_sessions,
+        assertion_verifier=resolved_assertion_verifier,
+        identity_rp=resolved_identity_rp,
+        auth_rate_limiter=auth_rate_limiter
+        or AuthRateLimiter(limit=resolved_settings.auth_rate_limit_per_10min),
+        bill_internal_account=resolved_bill_internal_account,
     )
 
     @asynccontextmanager
@@ -1013,7 +1125,12 @@ def create_app(
                 principal = manager.authenticate_session(
                     request.cookies.get("bzb_token_session", ""), client_ip
                 )
-            if not allowed_owner(principal.owner_login, runtime.settings):
+            if not allowed_owner(
+                principal.owner_login,
+                runtime.settings,
+                platform_user_id=principal.platform_user_id,
+                audience=principal.audience,
+            ):
                 raise ApiTokenAuthenticationError("invalid API credential")
         except ApiTokenAuthenticationError:
             raise ProblemError(401, "api_token_invalid", "Invalid API credential") from None
@@ -1044,6 +1161,15 @@ def create_app(
                 )
             # OwnerActors.resolve keeps the existing actor label on conflict.
             return OwnerIdentity(login=principal.owner_login, name=principal.owner_login)
+        if BILL_SESSION_COOKIE in request.cookies and runtime.bill_sessions is not None:
+            try:
+                session_rec = runtime.bill_sessions.authenticate(
+                    request.cookies[BILL_SESSION_COOKIE]
+                )
+            except BillSessionAuthenticationError:
+                raise ProblemError(401, "bill_session_invalid", "Sign in required") from None
+            request.state.bill_session = session_rec
+            return OwnerIdentity(login=session_rec.email, name=session_rec.display_name)
         client_host = request.client.host if request.client is not None else ""
         try:
             return resolve_owner(
@@ -1054,7 +1180,10 @@ def create_app(
 
     def check_browser_csrf(request: Request) -> None:
         origin = request.headers.get("origin")
-        expected_origin = f"{request.url.scheme}://{request.headers.get('host', '')}"
+        expected_origin = (
+            runtime.settings.public_origin
+            or f"{request.url.scheme}://{request.headers.get('host', '')}"
+        )
         content_type = request.headers.get("content-type", "").split(";", 1)[0].strip()
         if (
             origin != expected_origin
@@ -1105,6 +1234,370 @@ def create_app(
             samesite="strict",
         )
         return response
+
+    def _client_ip(request: Request) -> str:
+        return request.client.host if request.client is not None else "127.0.0.1"
+
+    def _check_auth_rate(request: Request, bucket: str) -> None:
+        retry = runtime.auth_rate_limiter.check(f"{bucket}:{_client_ip(request)}")
+        if retry:
+            raise ProblemError(
+                429,
+                "rate_limited",
+                "Too many requests. Try again shortly.",
+                headers={"Retry-After": str(retry)},
+            )
+
+    def _require_rp() -> tuple[IdentityRpClient, AssertionVerifier, BillSessionManager]:
+        if (
+            runtime.identity_rp is None
+            or runtime.assertion_verifier is None
+            or runtime.bill_sessions is None
+        ):
+            raise ProblemError(
+                503,
+                "platform_auth_unconfigured",
+                "Platform sign-in is not configured on this server.",
+            )
+        return runtime.identity_rp, runtime.assertion_verifier, runtime.bill_sessions
+
+    def _require_bill_session(request: Request) -> BillSessionRecord:
+        if runtime.bill_sessions is None or BILL_SESSION_COOKIE not in request.cookies:
+            raise ProblemError(401, "bill_session_required", "Bill browser session required")
+        try:
+            rec = runtime.bill_sessions.authenticate(request.cookies[BILL_SESSION_COOKIE])
+        except BillSessionAuthenticationError:
+            raise ProblemError(401, "bill_session_invalid", "Sign in required") from None
+        request.state.bill_session = rec
+        return rec
+
+    def _raise_rp_error(error: IdentityRpError) -> None:
+        headers = {"Retry-After": str(error.retry_after)} if error.retry_after else None
+        raise ProblemError(error.status_code, error.code, error.message, headers=headers) from None
+
+    @app.get("/api/auth/config")
+    def get_auth_config(response: Response) -> dict[str, Any]:
+        response.headers["Cache-Control"] = "no-store"
+        return {
+            "platform_auth_enabled": (
+                runtime.identity_rp is not None and runtime.assertion_verifier is not None
+            ),
+            "turnstile_site_key": runtime.settings.turnstile_site_key,
+            "apps_shell_url": runtime.settings.apps_shell_url,
+            "tailscale_header_auth_enabled": (
+                runtime.settings.trust_tailscale_headers
+                and runtime.settings.tailscale_header_auth_enabled
+            ),
+        }
+
+    @app.get("/api/auth/me")
+    def get_auth_me(request: Request, response: Response) -> dict[str, Any]:
+        response.headers["Cache-Control"] = "no-store"
+        identity = owner(request)
+        bill_sess: BillSessionRecord | None = getattr(request.state, "bill_session", None)
+        api_prin: ApiTokenPrincipal | None = getattr(request.state, "api_token_principal", None)
+        now = datetime.now(UTC)
+        via = (
+            "bill_session"
+            if bill_sess is not None
+            else "api_token"
+            if api_prin is not None
+            else "tailscale"
+            if (
+                runtime.settings.trust_tailscale_headers
+                and runtime.settings.tailscale_header_auth_enabled
+            )
+            else "development"
+        )
+        return {
+            "authenticated": True,
+            "email": identity.login,
+            "display_name": identity.name,
+            "via": via,
+            "step_up_active": bool(
+                bill_sess is not None
+                and bill_sess.step_up_until is not None
+                and bill_sess.step_up_until > now
+            ),
+        }
+
+    @app.post("/api/auth/signin/request-code", status_code=202)
+    def bill_signin_request_code(
+        payload: BillSigninRequestCodePayload, request: Request, response: Response
+    ) -> dict[str, Any]:
+        check_browser_csrf(request)
+        _check_auth_rate(request, "signin-send")
+        rp, _, _ = _require_rp()
+        try:
+            sent = rp.request_code(
+                email=payload.email.strip(),
+                purpose="signin",
+                turnstile_token=payload.turnstile_token,
+                client_ip=_client_ip(request),
+            )
+        except IdentityRpError as error:
+            _raise_rp_error(error)
+        response.headers["Cache-Control"] = "no-store"
+        return {
+            "status": sent.status,
+            "resend_in_s": sent.resend_in_s,
+            "expires_in_s": sent.expires_in_s,
+        }
+
+    @app.post("/api/auth/signin/verify-code")
+    def bill_signin_verify_code(
+        payload: BillSigninVerifyCodePayload, request: Request, response: Response
+    ) -> dict[str, Any]:
+        check_browser_csrf(request)
+        _check_auth_rate(request, "signin-verify")
+        rp, verifier, sessions = _require_rp()
+        try:
+            verified_rp = rp.verify_code(
+                email=payload.email.strip(),
+                code=payload.code.strip(),
+                purpose="signin",
+                client_ip=_client_ip(request),
+            )
+        except IdentityRpError as error:
+            _raise_rp_error(error)
+        try:
+            claims = verifier.verify_bill_assertion(
+                verified_rp.assertion, expected_purpose="signin"
+            )
+        except AssertionVerificationError:
+            raise ProblemError(401, "invalid_assertion", "Sign-in assertion rejected") from None
+        cookie_val, sess_rec = sessions.create(
+            user_id=claims.user_id,
+            email=claims.email or verified_rp.email,
+            display_name=verified_rp.display_name,
+            user_agent=request.headers.get("user-agent"),
+        )
+        set_bill_session_cookie(response, cookie_val)
+        response.headers["Cache-Control"] = "no-store"
+        return {
+            "user": {
+                "id": str(sess_rec.user_id),
+                "email": sess_rec.email,
+                "display_name": sess_rec.display_name,
+            }
+        }
+
+    @app.post("/api/auth/signout", status_code=204)
+    def bill_signout(request: Request) -> Response:
+        check_browser_csrf(request)
+        if runtime.bill_sessions is not None and BILL_SESSION_COOKIE in request.cookies:
+            runtime.bill_sessions.revoke(request.cookies[BILL_SESSION_COOKIE])
+        response = Response(status_code=204, headers={"Cache-Control": "no-store"})
+        clear_bill_session_cookie(response)
+        return response
+
+    @app.post("/api/auth/step-up/request-code", status_code=202)
+    def bill_step_up_request_code(request: Request, response: Response) -> dict[str, Any]:
+        check_browser_csrf(request)
+        _check_auth_rate(request, "stepup-send")
+        sess_rec = _require_bill_session(request)
+        rp, _, _ = _require_rp()
+        try:
+            sent = rp.request_code(
+                email=sess_rec.email,
+                purpose="step_up",
+                turnstile_token=None,
+                client_ip=_client_ip(request),
+            )
+        except IdentityRpError as error:
+            _raise_rp_error(error)
+        response.headers["Cache-Control"] = "no-store"
+        return {
+            "status": sent.status,
+            "resend_in_s": sent.resend_in_s,
+            "expires_in_s": sent.expires_in_s,
+        }
+
+    @app.post("/api/auth/step-up/verify-code")
+    def bill_step_up_verify_code(
+        payload: BillStepUpVerifyPayload, request: Request, response: Response
+    ) -> dict[str, Any]:
+        check_browser_csrf(request)
+        _check_auth_rate(request, "stepup-verify")
+        sess_rec = _require_bill_session(request)
+        rp, verifier, sessions = _require_rp()
+        try:
+            verified_rp = rp.verify_code(
+                email=sess_rec.email,
+                code=payload.code.strip(),
+                purpose="step_up",
+                client_ip=_client_ip(request),
+            )
+        except IdentityRpError as error:
+            _raise_rp_error(error)
+        try:
+            claims = verifier.verify_bill_assertion(
+                verified_rp.assertion, expected_purpose="step_up"
+            )
+        except AssertionVerificationError:
+            raise ProblemError(401, "invalid_assertion", "Step-up assertion rejected") from None
+        if claims.user_id != sess_rec.user_id:
+            raise ProblemError(403, "subject_mismatch", "Step-up subject mismatch")
+        until = sessions.mark_step_up(sess_rec.id)
+        response.headers["Cache-Control"] = "no-store"
+        return {"step_up_until": until.isoformat()}
+
+    @app.post("/api/auth/device-token/request-code", status_code=202)
+    def bill_device_token_request_code(
+        payload: BillSigninRequestCodePayload, request: Request, response: Response
+    ) -> dict[str, Any]:
+        # Public non-cookie client endpoint (iOS/Shortcuts/CLI); rate-limited like sign-in.
+        if "authorization" in request.headers or BILL_SESSION_COOKIE in request.cookies:
+            raise ProblemError(
+                403,
+                "device_token_auth_forbidden",
+                "Device-token sign-in must not carry existing credentials",
+            )
+        _check_auth_rate(request, "device-send")
+        rp, _, _ = _require_rp()
+        try:
+            sent = rp.request_code(
+                email=payload.email.strip(),
+                purpose="device_token",
+                turnstile_token=payload.turnstile_token,
+                client_ip=_client_ip(request),
+            )
+        except IdentityRpError as error:
+            _raise_rp_error(error)
+        response.headers["Cache-Control"] = "no-store"
+        return {
+            "status": sent.status,
+            "resend_in_s": sent.resend_in_s,
+            "expires_in_s": sent.expires_in_s,
+        }
+
+    @app.post("/api/auth/device-token/verify-code", status_code=201)
+    def bill_device_token_verify_code(
+        payload: DeviceTokenVerifyPayload, request: Request, response: Response
+    ) -> dict[str, Any]:
+        if "authorization" in request.headers or BILL_SESSION_COOKIE in request.cookies:
+            raise ProblemError(
+                403,
+                "device_token_auth_forbidden",
+                "Device-token sign-in must not carry existing credentials",
+            )
+        _check_auth_rate(request, "device-verify")
+        rp, verifier, _ = _require_rp()
+        manager = api_token_resource()
+        raw_scopes = ",".join(payload.scopes) if payload.scopes else "read,write"
+        try:
+            scopes = parse_scopes(raw_scopes)
+        except ValueError as error:
+            raise ProblemError(422, "invalid_scopes", str(error)) from None
+        try:
+            verified_rp = rp.verify_code(
+                email=payload.email.strip(),
+                code=payload.code.strip(),
+                purpose="device_token",
+                client_ip=_client_ip(request),
+            )
+        except IdentityRpError as error:
+            _raise_rp_error(error)
+        try:
+            claims = verifier.verify_bill_assertion(
+                verified_rp.assertion, expected_purpose="device_token"
+            )
+        except AssertionVerificationError:
+            raise ProblemError(
+                401, "invalid_assertion", "Device-token assertion rejected"
+            ) from None
+        device_label = payload.device_name.strip()
+        if not device_label:
+            raise ProblemError(422, "invalid_device_name", "Device name is required")
+        expires_at = datetime.now(UTC) + timedelta(days=payload.expires_in_days)
+        issued = manager.create(
+            claims.email or verified_rp.email,
+            device_label,
+            scopes,
+            expires_at=expires_at,
+            device_name=device_label,
+            platform_user_id=claims.user_id,
+            audience="bill",
+        )
+        response.headers["Cache-Control"] = "no-store"
+        return {
+            "id": str(issued.id),
+            "prefix": issued.prefix,
+            "name": issued.name,
+            "device_name": device_label,
+            "audience": "bill",
+            "scopes": sorted(issued.scopes),
+            "expires_at": issued.expires_at.isoformat() if issued.expires_at else None,
+            "token": issued.plaintext,
+        }
+
+    @app.get("/api/v1/device-tokens", dependencies=[Depends(owner)])
+    def list_device_tokens(request: Request, response: Response) -> dict[str, Any]:
+        identity = owner(request)
+        manager = api_token_resource()
+        records = manager.list_for_owner(identity.login)
+        response.headers["Cache-Control"] = "no-store"
+        return {
+            "items": [
+                {
+                    "id": str(rec.id),
+                    "prefix": rec.prefix,
+                    "name": rec.name,
+                    "device_name": rec.device_name or rec.name,
+                    "audience": rec.audience or "bill",
+                    "scopes": list(rec.scopes),
+                    "created_at": rec.created_at.isoformat(),
+                    "expires_at": rec.expires_at.isoformat() if rec.expires_at else None,
+                    "last_used_at": rec.last_used_at.isoformat() if rec.last_used_at else None,
+                }
+                for rec in records
+            ]
+        }
+
+    @app.post("/api/v1/device-tokens/{token_id}/revoke", dependencies=[Depends(browser_mutation)])
+    def revoke_device_token(
+        token_id: UUID,
+        request: Request,
+        response: Response,
+    ) -> dict[str, Any]:
+        identity = owner(request)
+        manager = api_token_resource()
+        revoked = manager.revoke_for_owner(token_id, identity.login)
+        if not revoked:
+            raise ProblemError(404, "device_token_not_found", "Device token not found")
+        response.headers["Cache-Control"] = "no-store"
+        return {"id": str(token_id), "revoked": True}
+
+    def _verify_internal_bearer(
+        request: Request, *, expected_scope: Literal["export", "delete"], user_id: UUID
+    ) -> None:
+        if runtime.assertion_verifier is None or runtime.bill_internal_account is None:
+            raise ProblemError(503, "internal_auth_unconfigured", "Internal auth unconfigured")
+        scheme, sep, token = request.headers.get("authorization", "").partition(" ")
+        if scheme.casefold() != "bearer" or not sep or not token:
+            raise ProblemError(401, "internal_auth_required", "Internal bearer credential required")
+        try:
+            runtime.assertion_verifier.verify_internal_assertion(
+                token, expected_scope=expected_scope, expected_user_id=user_id
+            )
+        except AssertionVerificationError:
+            raise ProblemError(
+                401, "internal_auth_invalid", "Internal credential invalid"
+            ) from None
+
+    @app.post("/internal/v1/users/{user_id}/export", include_in_schema=False)
+    def internal_export_user(user_id: UUID, request: Request, response: Response) -> dict[str, Any]:
+        _verify_internal_bearer(request, expected_scope="export", user_id=user_id)
+        assert runtime.bill_internal_account is not None
+        response.headers["Cache-Control"] = "no-store"
+        return runtime.bill_internal_account.export_user(user_id)
+
+    @app.post("/internal/v1/users/{user_id}/delete", include_in_schema=False)
+    def internal_delete_user(user_id: UUID, request: Request, response: Response) -> dict[str, Any]:
+        _verify_internal_bearer(request, expected_scope="delete", user_id=user_id)
+        assert runtime.bill_internal_account is not None
+        response.headers["Cache-Control"] = "no-store"
+        return runtime.bill_internal_account.delete_user(user_id)
 
     def imports() -> ImportCatalogRuntime:
         if runtime.import_catalog is None:

@@ -28,6 +28,8 @@ HUMAN_ONLY_ROUTES_MIRROR = frozenset(
         ("POST", "/api/v1/push-subscriptions"),
         ("DELETE", "/api/v1/push-subscriptions/{subscription_id}"),
         ("POST", "/api/v1/push-subscriptions/{subscription_id}/test"),
+        ("GET", "/api/v1/device-tokens"),
+        ("POST", "/api/v1/device-tokens/{token_id}/revoke"),
     }
 )
 READ_PATHS = tuple(

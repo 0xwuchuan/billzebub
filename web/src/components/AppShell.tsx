@@ -4,6 +4,7 @@ import type { FinancialAccount } from "../api";
 import { groupedAccounts } from "../lib/accounts";
 import type { Route, RoutePage } from "../lib/route";
 import { titleFor } from "../lib/route";
+import { AppSwitcher } from "./AppSwitcher";
 import { UserLabel } from "./UserLabel";
 import { Badge } from "./ui/Badge";
 import {
@@ -245,12 +246,7 @@ function RailContent({
   return (
     <>
       <div className="rail-body">
-        <div className="brand">
-          <span className="mark">
-            <img src="/icon-192.png" alt="" />
-          </span>
-          <strong>Billzebub</strong>
-        </div>
+        <AppSwitcher />
         <div className="rail-group">
           {dailyItems.map((item) => (
             <RailItem

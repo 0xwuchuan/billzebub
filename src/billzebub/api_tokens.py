@@ -42,10 +42,18 @@ def parse_scopes(value: str) -> frozenset[ApiTokenScope]:
         raise ValueError("scopes must be a nonempty list of read, write, ingest-trigger") from None
 
 
-def allowed_owner(login: str, settings: Settings) -> bool:
+def allowed_owner(
+    login: str,
+    settings: Settings,
+    *,
+    platform_user_id: UUID | None = None,
+    audience: str | None = None,
+) -> bool:
+    if platform_user_id is not None:
+        return audience == "bill" and bool(login)
     allowed = (
         settings.tailscale_allowed_logins
-        if settings.trust_tailscale_headers
+        if (settings.trust_tailscale_headers and settings.tailscale_header_auth_enabled)
         else ((settings.development_identity or "").strip().casefold(),)
     )
     return bool(login) and login in allowed
@@ -67,6 +75,9 @@ class ApiTokenRecord:
     last_used_at: datetime | None
     last_used_ip: str | None
     revoked_at: datetime | None
+    device_name: str | None = None
+    platform_user_id: UUID | None = None
+    audience: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -87,6 +98,9 @@ class ApiTokenPrincipal:
     name: str
     scopes: frozenset[ApiTokenScope]
     via: Literal["bearer", "session"]
+    device_name: str | None = None
+    platform_user_id: UUID | None = None
+    audience: str | None = None
 
 
 def _now() -> datetime:
@@ -127,6 +141,10 @@ class ApiTokenManager:
         name: str,
         scopes: frozenset[ApiTokenScope],
         expires_at: datetime | None = None,
+        *,
+        device_name: str | None = None,
+        platform_user_id: UUID | None = None,
+        audience: str | None = None,
     ) -> IssuedApiToken:
         owner_login = owner_login.strip().casefold()
         name = name.strip()
@@ -149,6 +167,9 @@ class ApiTokenManager:
                     token_digest=_digest(plaintext),
                     expires_at=expires_at,
                     created_at=now,
+                    device_name=device_name.strip()[:120] if device_name else None,
+                    platform_user_id=platform_user_id,
+                    audience=audience,
                 )
             )
         return IssuedApiToken(token_id, prefix, name, owner_login, scopes, expires_at, plaintext)
@@ -170,6 +191,9 @@ class ApiTokenManager:
                     token.last_used_at,
                     token.last_used_ip,
                     token.revoked_at,
+                    token.device_name,
+                    token.platform_user_id,
+                    token.audience,
                 )
                 for token in session.scalars(query)
             )
@@ -178,6 +202,58 @@ class ApiTokenManager:
         with self._database.transaction() as session:
             token = session.scalar(
                 select(ApiToken).where(ApiToken.id == token_id).with_for_update()
+            )
+            if token is None or token.revoked_at is not None:
+                return False
+            token.revoked_at = self._clock()
+            session.execute(
+                update(ApiTokenSession)
+                .where(
+                    ApiTokenSession.token_id == token_id,
+                    ApiTokenSession.revoked_at.is_(None),
+                )
+                .values(revoked_at=token.revoked_at)
+            )
+            return True
+
+    def list_for_owner(
+        self, owner_login: str, *, include_revoked: bool = False
+    ) -> tuple[ApiTokenRecord, ...]:
+        clean = owner_login.strip().casefold()
+        with self._database.read() as session:
+            query = (
+                select(ApiToken)
+                .where(ApiToken.owner_login == clean)
+                .order_by(ApiToken.created_at, ApiToken.id)
+            )
+            if not include_revoked:
+                query = query.where(ApiToken.revoked_at.is_(None))
+            return tuple(
+                ApiTokenRecord(
+                    token.id,
+                    token.token_prefix,
+                    token.name,
+                    token.owner_login,
+                    tuple(token.scopes),
+                    token.created_at,
+                    token.expires_at,
+                    token.last_used_at,
+                    token.last_used_ip,
+                    token.revoked_at,
+                    token.device_name,
+                    token.platform_user_id,
+                    token.audience,
+                )
+                for token in session.scalars(query)
+            )
+
+    def revoke_for_owner(self, token_id: UUID, owner_login: str) -> bool:
+        clean = owner_login.strip().casefold()
+        with self._database.transaction() as session:
+            token = session.scalar(
+                select(ApiToken)
+                .where(ApiToken.id == token_id, ApiToken.owner_login == clean)
+                .with_for_update()
             )
             if token is None or token.revoked_at is not None:
                 return False
@@ -293,7 +369,16 @@ class ApiTokenManager:
             raise ApiTokenAuthenticationError("invalid API credential") from None
         if token.last_used_at is None or now - token.last_used_at >= LAST_USED_WRITE_INTERVAL:
             token.last_used_at, token.last_used_ip = now, client_ip[:64]
-        return ApiTokenPrincipal(token.id, token.owner_login, token.name, scopes, via)
+        return ApiTokenPrincipal(
+            token.id,
+            token.owner_login,
+            token.name,
+            scopes,
+            via,
+            device_name=token.device_name,
+            platform_user_id=token.platform_user_id,
+            audience=token.audience,
+        )
 
 
 class ApiTokenRateLimiter:

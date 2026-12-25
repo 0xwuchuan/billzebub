@@ -1,6 +1,6 @@
 .PHONY: setup api worker migrate database-check build format format-check lint typecheck \
 	test test-python test-web test-e2e check check-private check-secrets postgres-up postgres-down \
-	test-integration
+	test-integration openapi openapi-check
 
 setup:
 	uv sync --locked --all-groups --all-extras
@@ -50,7 +50,7 @@ test-e2e:
 	pnpm --dir web exec playwright install --with-deps chromium
 	pnpm --dir web test:e2e
 
-CHECK_DEPS := format-check lint typecheck test build
+CHECK_DEPS := format-check lint typecheck openapi-check test build
 ifeq ($(CI),true)
 CHECK_DEPS += test-e2e
 endif
@@ -71,3 +71,9 @@ postgres-down:
 test-integration: postgres-up
 	TEST_DATABASE_URL=postgresql://billzebub:billzebub-development-only@127.0.0.1:54329/billzebub_test \
 		uv run pytest -m integration
+
+openapi:
+	uv run python scripts/export_openapi.py
+
+openapi-check:
+	uv run python scripts/export_openapi.py --check

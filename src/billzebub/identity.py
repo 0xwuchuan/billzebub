@@ -28,7 +28,7 @@ def resolve_owner(
     """Resolve the sole owner and fail closed outside explicit development mode."""
     normalized_headers = {key.casefold(): value for key, value in headers.items()}
 
-    if settings.trust_tailscale_headers:
+    if settings.trust_tailscale_headers and settings.tailscale_header_auth_enabled:
         login = normalized_headers.get("tailscale-user-login", "").strip().casefold()
         if not login or login not in settings.tailscale_allowed_logins:
             raise IdentityError("request does not belong to the configured owner")

@@ -1,0 +1,104 @@
+import { expect, test, type Page } from "@playwright/test";
+
+const SHOTS = process.env.SLICE3_SHOTS_DIR ?? "";
+const TURNSTILE_STUB =
+  'window.turnstile = {\n  render: function (el, opts) {\n    el.textContent = "Verified (Turnstile)";\n    setTimeout(function () { if (opts && opts.callback) opts.callback("e2e-turnstile-token"); }, 20);\n    return "w1";\n  },\n  reset: function () {}\n};';
+
+async function maybeShot(page: Page, name: string): Promise<void> {
+  if (SHOTS) {
+    await page.screenshot({
+      path: SHOTS + "/" + name + ".png",
+      fullPage: false,
+    });
+  }
+}
+
+async function assertFits390(page: Page): Promise<void> {
+  const m = await page.evaluate(() => ({
+    sw: document.documentElement.scrollWidth,
+    iw: window.innerWidth,
+  }));
+  expect(m.iw).toBe(390);
+  expect(m.sw).toBeLessThanOrEqual(390);
+}
+
+test("phone 390 /signin: default, error, code step, expired OTP, no horizontal overflow", async ({
+  page,
+}) => {
+  await page.route("https://challenges.cloudflare.com/**", (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: "text/javascript",
+      body: TURNSTILE_STUB,
+    }),
+  );
+  await page.route("**/api/auth/config", (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        platform_auth_enabled: true,
+        turnstile_site_key: "test-site-key",
+        apps_shell_url: "https://apps.wuchuan.xyz",
+        tailscale_header_auth_enabled: true,
+      }),
+    }),
+  );
+  await page.route("**/api/auth/signin/request-code", (route) =>
+    route.fulfill({
+      status: 202,
+      contentType: "application/json",
+      body: JSON.stringify({
+        status: "check_email",
+        resend_in_s: 30,
+        expires_in_s: 300,
+      }),
+    }),
+  );
+  await page.route("**/api/auth/signin/verify-code", (route) =>
+    route.fulfill({
+      status: 400,
+      contentType: "application/json",
+      body: JSON.stringify({
+        code: "code_expired",
+        title: "This code expired.",
+      }),
+    }),
+  );
+
+  await page.goto("/signin");
+  await page.getByTestId("turnstile-widget").waitFor();
+  await page.waitForTimeout(100);
+  await assertFits390(page);
+  await maybeShot(page, "signin-default-390");
+
+  await page.getByLabel("Email").fill("owner@example.com");
+  await page.getByRole("button", { name: "Send code" }).tap();
+  await expect(
+    page.getByRole("heading", { name: "Enter your code" }),
+  ).toBeVisible();
+  await expect(page.getByText(/Sent to owner@example.com/)).toBeVisible();
+  await assertFits390(page);
+  await maybeShot(page, "signin-code-390");
+
+  await page.getByLabel("6-digit code").fill("111111");
+  await expect(
+    page.getByRole("button", { name: "Send a new code" }),
+  ).toBeVisible();
+  await assertFits390(page);
+  await maybeShot(page, "signin-code-expired-390");
+});
+
+test("phone 390 app switcher opens as bottom sheet from nav drawer", async ({
+  page,
+}) => {
+  await page.goto("/?data=one#/overview");
+  await page.getByRole("button", { name: "Open navigation" }).tap();
+  await page.getByRole("button", { name: /Switch app, current: Bill/ }).tap();
+  const dialog = page.getByRole("dialog", { name: "Switch app" });
+  await expect(dialog).toBeVisible();
+  await assertFits390(page);
+  await maybeShot(page, "switcher-390");
+  await page.getByRole("button", { name: "Close", exact: true }).tap();
+  await expect(dialog).toHaveCount(0);
+});
