@@ -380,11 +380,17 @@ export type CreateFinancialAccountInput = {
 
 export class ApiError extends Error {
   code: string | null;
+  retryAfter: number | null;
 
-  constructor(message: string, code: string | null = null) {
+  constructor(
+    message: string,
+    code: string | null = null,
+    retryAfter: number | null = null,
+  ) {
     super(message);
     this.name = "ApiError";
     this.code = code;
+    this.retryAfter = retryAfter;
   }
 }
 
@@ -860,20 +866,28 @@ async function apiErrorFrom(response: Response): Promise<ApiError> {
       code?: unknown;
     };
     const detail = typeof body.detail === "string" ? body.detail : null;
+    // Bill's problem+json carries the machine code in "detail".
     const code =
       (typeof body.code === "string" && body.code) ||
-      (detail !== null && detail in TEST_PUSH_ERRORS ? detail : null);
+      (detail !== null && detail !== "" ? detail : null);
+    const retryHeader = Number(response.headers.get("Retry-After"));
+    const retryAfter =
+      Number.isFinite(retryHeader) && retryHeader > 0 ? retryHeader : null;
     if (code !== null && code in TEST_PUSH_ERRORS) {
-      return new ApiError(TEST_PUSH_ERRORS[code] ?? code, code);
+      return new ApiError(TEST_PUSH_ERRORS[code] ?? code, code, retryAfter);
     }
     if (typeof body.title === "string" && body.title !== "") {
       if (body.next_step === "configure_via_setup") {
-        return new ApiError(`${body.title}. Open Settings to continue.`, code);
+        return new ApiError(
+          `${body.title}. Open Settings to continue.`,
+          code,
+          retryAfter,
+        );
       }
-      return new ApiError(body.title, code);
+      return new ApiError(body.title, code, retryAfter);
     }
     if (detail !== null && detail !== "") {
-      return new ApiError(detail, code);
+      return new ApiError(detail, code, retryAfter);
     }
   } catch {
     return new ApiError(
@@ -882,5 +896,89 @@ async function apiErrorFrom(response: Response): Promise<ApiError> {
   }
   return new ApiError(
     "The workspace could not complete that request. Refresh and try again.",
+  );
+}
+
+export type AuthConfig = {
+  platform_auth_enabled: boolean;
+  turnstile_site_key: string | null;
+  apps_shell_url: string;
+  tailscale_header_auth_enabled: boolean;
+};
+
+export type SigninRequestCodeResult = {
+  status: string;
+  resend_in_s: number;
+  expires_in_s: number;
+};
+
+export type SigninVerifyResult = {
+  user: {
+    id: string;
+    email: string;
+    display_name: string;
+  };
+};
+
+export type DeviceToken = {
+  id: string;
+  prefix: string;
+  name: string;
+  device_name: string;
+  audience: string;
+  scopes: string[];
+  created_at: string;
+  expires_at: string | null;
+  last_used_at: string | null;
+};
+
+export async function getAuthConfig(): Promise<AuthConfig> {
+  return request<AuthConfig>("/api/auth/config");
+}
+
+export async function requestBillSigninCode(
+  email: string,
+  turnstileToken: string | null,
+): Promise<SigninRequestCodeResult> {
+  return request<SigninRequestCodeResult>("/api/auth/signin/request-code", {
+    method: "POST",
+    headers: mutationHeaders(),
+    body: JSON.stringify({ email, turnstile_token: turnstileToken }),
+  });
+}
+
+export async function verifyBillSigninCode(
+  email: string,
+  code: string,
+): Promise<SigninVerifyResult> {
+  return request<SigninVerifyResult>("/api/auth/signin/verify-code", {
+    method: "POST",
+    headers: mutationHeaders(),
+    body: JSON.stringify({ email, code }),
+  });
+}
+
+export async function signOutBill(): Promise<void> {
+  await request<void>("/api/auth/signout", {
+    method: "POST",
+    headers: mutationHeaders(),
+    body: JSON.stringify({}),
+  });
+}
+
+export async function listDeviceTokens(): Promise<{ items: DeviceToken[] }> {
+  return request<{ items: DeviceToken[] }>("/api/v1/device-tokens");
+}
+
+export async function revokeDeviceToken(
+  tokenId: string,
+): Promise<{ id: string; revoked: boolean }> {
+  return request<{ id: string; revoked: boolean }>(
+    "/api/v1/device-tokens/" + encodeURIComponent(tokenId) + "/revoke",
+    {
+      method: "POST",
+      headers: mutationHeaders(),
+      body: JSON.stringify({}),
+    },
   );
 }

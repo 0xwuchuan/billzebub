@@ -18,6 +18,7 @@ import { MerchantRulesList } from "../components/MerchantRulesList";
 import { CategoriesPanel } from "../components/settings/CategoriesPanel";
 import { NotificationsPanel } from "../components/settings/NotificationsPanel";
 import { SourcesPanel } from "../components/settings/SourcesPanel";
+import { DeviceTokensPanel } from "../components/settings/DeviceTokensPanel";
 import { TokensPanel } from "../components/settings/TokensPanel";
 import { Button } from "../components/ui/Button";
 import { useEntrance } from "../hooks/useEntrance";
@@ -161,6 +162,10 @@ export function SettingsPage({
             onAddAlias={onAddAlias}
             mode="list"
           />
+          <div className="stack device-tokens-section">
+            <h3>Device tokens</h3>
+            <DeviceTokensPanel fixture={fixture} />
+          </div>
         </SettingsSection>
 
         <section

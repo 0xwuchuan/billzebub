@@ -5,11 +5,13 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 
 import { App } from "./App";
+import { SignInPage } from "./pages/SignInPage";
 import "./styles/tokens.css";
 import "./styles/base.css";
 import "./styles/shell.css";
 import "./styles/screens.css";
 import "./styles/accounts.css";
+import "./styles/auth.css";
 
 try {
   localStorage.removeItem("bz.theme");
@@ -34,7 +36,7 @@ if (root === null) {
 
 createRoot(root).render(
   <StrictMode>
-    <App />
+    {window.location.pathname === "/signin" ? <SignInPage /> : <App />}
     {import.meta.env.DEV ? (
       <Agentation endpoint="http://localhost:4747" />
     ) : null}
