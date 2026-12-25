@@ -5,6 +5,7 @@ Tailscale cutover flag, CSRF, and bill-internal export/delete.
 from __future__ import annotations
 
 import json
+import subprocess
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, cast
@@ -786,6 +787,9 @@ def _cookie_from(response: Any) -> str | None:
 
 def test_spa_fallback_serves_signin_from_built_dist(tmp_path: Any) -> None:
     dist = Path(__file__).resolve().parents[2] / "web" / "dist"
+    if not (dist / "index.html").is_file():
+        # CI runs pytest before the web build; produce the real bundle here.
+        subprocess.run(["pnpm", "--dir", "web", "build"], cwd=dist.parents[1], check=True)
     assert (dist / "index.html").is_file(), "build web/dist first"
     client = TestClient(
         create_app(
