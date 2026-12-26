@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 
+import { trustedServiceWorkerUrl } from "../../lib/trustedTypes";
+
 import {
   ApiError,
   createPushSubscription,
@@ -165,7 +167,9 @@ export function NotificationsPanel({
         setLiveView(permission === "denied" ? "denied" : "ask");
         return;
       }
-      const registration = await navigator.serviceWorker.register("/sw.js");
+      const registration = await navigator.serviceWorker.register(
+        trustedServiceWorkerUrl(),
+      );
       await navigator.serviceWorker.ready;
       const subscription = await registration.pushManager.subscribe({
         userVisibleOnly: true,

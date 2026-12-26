@@ -200,3 +200,123 @@ test("desktop /signin: disabled submit keeps full opacity, resend uses a fresh T
   expect(tokens[1]).toBeTruthy();
   expect(tokens[1]).not.toBe(tokens[0]);
 });
+
+test("desktop switcher: 340px popover, identity block, chord hints, aria-activedescendant, and input guard", async ({
+  page,
+}) => {
+  const slice4Shots = process.env.SLICE4_SHOTS_DIR ?? "";
+  await page.goto("/?data=one");
+  const trigger = page.getByRole("button", { name: /Switch app/i });
+  await expect(trigger).toBeVisible();
+  await trigger.click();
+
+  const dialog = page.getByRole("dialog", { name: "Switch app" });
+  await expect(dialog).toBeVisible();
+  const box = await dialog.boundingBox();
+  expect(box).not.toBeNull();
+  expect(Math.round(box!.width)).toBe(340);
+  // Popover must not be clipped by the 264px rail: the right-most chord hint must be visible inside the viewport.
+  const chordBox = await dialog
+    .locator(".switcher-chord")
+    .first()
+    .boundingBox();
+  expect(chordBox).not.toBeNull();
+  expect(chordBox!.x + chordBox!.width).toBeLessThanOrEqual(
+    box!.x + box!.width,
+  );
+
+  // Identity block and chord hints
+  const identity = page.getByTestId("switcher-identity");
+  await expect(identity).toBeVisible();
+  await expect(identity).toContainText("Example Owner");
+  await expect(identity).toContainText("example.owner@example.com");
+  await expect(dialog).toContainText("Account & security");
+  await expect(dialog.locator(".switcher-chord")).toHaveCount(4);
+
+  // aria-activedescendant updates with arrow keys
+  const combobox = page.getByRole("combobox", { name: "Switch app" });
+  await expect(combobox).toHaveAttribute(
+    "aria-activedescendant",
+    "bill-switcher-opt-bill",
+  );
+  await page.keyboard.press("ArrowDown");
+  await expect(combobox).toHaveAttribute(
+    "aria-activedescendant",
+    "bill-switcher-opt-pack",
+  );
+
+  if (slice4Shots) {
+    await page.screenshot({
+      path: slice4Shots + "/switcher-desktop-1440.png",
+      fullPage: false,
+    });
+  }
+
+  // Typing G P inside the filter input must not trigger navigation
+  await combobox.fill("gp");
+  await expect(combobox).toHaveValue("gp");
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  await expect(trigger).toBeFocused();
+});
+
+test("desktop switcher: current app host meets AA, filter shows focus, Tab out closes the popover", async ({
+  page,
+}) => {
+  await page.goto("/?data=one");
+  const trigger = page.getByRole("button", { name: /Switch app/i });
+  await trigger.click();
+  const dialog = page.getByRole("dialog", { name: "Switch app" });
+  await expect(dialog).toBeVisible();
+
+  const contrast = await dialog
+    .locator(".switcher-item.is-current .switcher-item-host")
+    .evaluate((host) => {
+      const parse = (value: string) =>
+        (value.match(/[\d.]+/g) ?? []).map(Number);
+      const over = (top: number[], bottom: number[]) => {
+        const alpha = top.length > 3 ? top[3] : 1;
+        return [0, 1, 2].map((i) => top[i] * alpha + bottom[i] * (1 - alpha));
+      };
+      const lum = (rgb: number[]) => {
+        const [r, g, b] = rgb.map((c) => {
+          const s = c / 255;
+          return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+        });
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+      };
+      const row = host.closest(".switcher-item") as HTMLElement;
+      const surface = host.closest(".switcher-popover") as HTMLElement;
+      const base = parse(getComputedStyle(surface).backgroundColor);
+      const bg = over(parse(getComputedStyle(row).backgroundColor), base);
+      const fg = parse(getComputedStyle(host).color);
+      const [hi, lo] = [lum(fg), lum(bg)].sort((a, b) => b - a);
+      return {
+        color: getComputedStyle(host).color,
+        ratio: (hi + 0.05) / (lo + 0.05),
+      };
+    });
+  expect(contrast.color).toBe("rgb(168, 168, 168)");
+  expect(contrast.ratio).toBeGreaterThanOrEqual(4.5);
+
+  const filter = page.getByRole("combobox", { name: "Switch app" });
+  await expect(filter).toBeFocused();
+  const focusStyle = await filter.evaluate((el) => {
+    const cs = getComputedStyle(el);
+    return {
+      visible: el.matches(":focus-visible"),
+      style: cs.outlineStyle,
+      width: cs.outlineWidth,
+    };
+  });
+  expect(focusStyle.visible).toBe(true);
+  expect(focusStyle.style).toBe("solid");
+  expect(parseFloat(focusStyle.width)).toBeGreaterThanOrEqual(2);
+
+  // Tab through the popover's focusable items; leaving it closes it.
+  for (let i = 0; i < 8; i++) {
+    if ((await dialog.count()) === 0) break;
+    await page.keyboard.press("Tab");
+  }
+  await expect(dialog).toHaveCount(0);
+});

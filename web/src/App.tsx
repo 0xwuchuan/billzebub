@@ -314,6 +314,7 @@ export function App() {
   return (
     <>
       <AppShell
+        identity={workspace.workspace.identity}
         route={route}
         periodLabel={monthYearLabel(isoDate(today))}
         reviewCount={workspace.workspace.reviews.length}

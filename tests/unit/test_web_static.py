@@ -178,12 +178,17 @@ def test_cache_headers(client: TestClient, accept: str) -> None:
 
 
 def test_index_and_service_worker_are_compressed_but_revalidated(client: TestClient) -> None:
-    for path, original in (("/", HTML), ("/sw.js", SW)):
-        response = client.get(path, headers={"Accept-Encoding": "gzip, br"})
-        assert response.headers["cache-control"] == "no-cache"
-        assert response.headers["content-encoding"] == "br"
-        assert _decode(response.content, "br") == original
+    index = client.get("/", headers={"Accept-Encoding": "gzip, br"})
+    assert index.headers["cache-control"] == "no-cache"
+    # index.html is rendered per-request for CSP nonces, so it is gzipped on the fly.
+    assert index.headers["content-encoding"] == "gzip"
+    assert index.content == HTML
+    assert "content-security-policy" in index.headers
+
     sw = client.get("/sw.js", headers={"Accept-Encoding": "gzip, br"})
+    assert sw.headers["cache-control"] == "no-cache"
+    assert sw.headers["content-encoding"] == "br"
+    assert _decode(sw.content, "br") == SW
     assert sw.headers["content-type"].startswith("text/javascript")
 
 
@@ -277,3 +282,18 @@ def test_every_credential_route_is_under_an_uncompressed_prefix() -> None:
     } <= credential_paths
     for path in credential_paths:
         assert path.startswith(UNCOMPRESSED_CREDENTIAL_PREFIXES), path
+
+
+def test_precompressed_index_variants_are_not_served_directly(
+    client: TestClient, web_root: Path
+) -> None:
+    assert (web_root / "index.html.br").is_file()
+    assert (web_root / "index.html.gz").is_file()
+    for path in ("/index.html.br", "/index.html.gz"):
+        response = client.get(path, headers={"Accept-Encoding": "gzip, br"})
+        assert response.status_code == 404, path
+    # The page itself still serves nonced HTML and negotiates compression normally.
+    index = client.get("/", headers={"Accept-Encoding": "gzip, br"})
+    assert index.status_code == 200
+    assert index.headers["content-type"].startswith("text/html")
+    assert "content-security-policy" in index.headers

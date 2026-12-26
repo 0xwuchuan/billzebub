@@ -195,3 +195,147 @@ test("phone 390: Change email lets a corrected address send during the resend co
     "third@example.com",
   ]);
 });
+
+test("phone 390 switcher sheet: grabber, 44px Close, identity block, inert background, focus trap", async ({
+  page,
+}) => {
+  const slice4Shots = process.env.SLICE4_SHOTS_DIR ?? "";
+  await page.goto("/?data=one");
+  await page.getByRole("button", { name: "Open navigation" }).tap();
+  const trigger = page
+    .locator("#mobile-nav")
+    .getByRole("button", { name: /Switch app/i });
+  await expect(trigger).toBeVisible();
+  await trigger.tap();
+
+  const sheet = page.getByRole("dialog", { name: "Switch app" });
+  await expect(sheet).toBeVisible();
+  await expect(sheet.locator(".switcher-sheet-grabber")).toBeVisible();
+  await expect(sheet.getByTestId("switcher-identity")).toContainText(
+    "Example Owner",
+  );
+
+  // Close button tap target >= 44x44
+  const closeBtn = sheet.getByRole("button", { name: "Close" });
+  const closeBox = await closeBtn.boundingBox();
+  expect(closeBox).not.toBeNull();
+  expect(closeBox!.width).toBeGreaterThanOrEqual(44);
+  expect(closeBox!.height).toBeGreaterThanOrEqual(44);
+
+  // Background is inert while sheet is open; sheet itself is not inert
+  const inertCheck = await page.evaluate(() => ({
+    topbar: document.querySelector(".topbar")?.hasAttribute("inert") ?? false,
+    stage: document.querySelector(".stage")?.hasAttribute("inert") ?? false,
+    navDrawer:
+      document.querySelector(".nav-drawer")?.hasAttribute("inert") ?? false,
+    sheetInert:
+      document.querySelector(".switcher-sheet")?.closest("[inert]") !== null,
+  }));
+  expect(inertCheck).toEqual({
+    topbar: true,
+    stage: true,
+    navDrawer: true,
+    sheetInert: false,
+  });
+
+  // Focus moved into the sheet and Tab stays trapped inside
+  const focusedInside = await page.evaluate(() => {
+    const sheetEl = document.querySelector(".switcher-sheet");
+    return Boolean(sheetEl && sheetEl.contains(document.activeElement));
+  });
+  expect(focusedInside).toBe(true);
+  for (let i = 0; i < 8; i++) {
+    await page.keyboard.press("Tab");
+    const stillInside = await page.evaluate(() => {
+      const sheetEl = document.querySelector(".switcher-sheet");
+      return Boolean(sheetEl && sheetEl.contains(document.activeElement));
+    });
+    expect(stillInside).toBe(true);
+  }
+
+  if (slice4Shots) {
+    await page.screenshot({
+      path: slice4Shots + "/switcher-mobile-390.png",
+      fullPage: false,
+    });
+  }
+
+  await closeBtn.tap();
+  await expect(sheet).toHaveCount(0);
+  const restored = await page.evaluate(() => ({
+    topbar: document.querySelector(".topbar")?.hasAttribute("inert") ?? false,
+    stage: document.querySelector(".stage")?.hasAttribute("inert") ?? false,
+  }));
+  expect(restored).toEqual({ topbar: false, stage: false });
+});
+
+test("phone 390 switcher sheet: Escape closes only the sheet, keeps the nav drawer open, and restores focus to the trigger", async ({
+  page,
+}) => {
+  await page.goto("/?data=one");
+  await page.getByRole("button", { name: "Open navigation" }).tap();
+  const trigger = page
+    .locator("#mobile-nav")
+    .getByRole("button", { name: /Switch app/i });
+  await expect(trigger).toBeVisible();
+  await trigger.tap();
+
+  const sheet = page.getByRole("dialog", { name: "Switch app" });
+  await expect(sheet).toBeVisible();
+
+  await page.keyboard.press("Escape");
+  await expect(sheet).toHaveCount(0);
+  await expect(page.locator(".nav-drawer.open")).toHaveCount(1);
+  await expect(trigger).toBeVisible();
+  await expect(trigger).toBeFocused();
+  expect(
+    await page.evaluate(() => document.activeElement === document.body),
+  ).toBe(false);
+
+  // A second Escape still closes the drawer as before.
+  await page.keyboard.press("Escape");
+  await expect(page.locator(".nav-drawer.open")).toHaveCount(0);
+});
+
+test("phone 390 switcher sheet: current app host text meets AA on the current-row background", async ({
+  page,
+}) => {
+  await page.goto("/?data=one");
+  await page.getByRole("button", { name: "Open navigation" }).tap();
+  await page
+    .locator("#mobile-nav")
+    .getByRole("button", { name: /Switch app/i })
+    .tap();
+  const sheet = page.getByRole("dialog", { name: "Switch app" });
+  await expect(sheet).toBeVisible();
+
+  const result = await sheet
+    .locator(".switcher-item.is-current .switcher-item-host")
+    .evaluate((host) => {
+      const parse = (value: string) =>
+        (value.match(/[\d.]+/g) ?? []).map(Number);
+      const over = (top: number[], bottom: number[]) => {
+        const alpha = top.length > 3 ? top[3] : 1;
+        return [0, 1, 2].map((i) => top[i] * alpha + bottom[i] * (1 - alpha));
+      };
+      const lum = (rgb: number[]) => {
+        const [r, g, b] = rgb.map((c) => {
+          const s = c / 255;
+          return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+        });
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+      };
+      const row = host.closest(".switcher-item") as HTMLElement;
+      const surface = host.closest(".switcher-sheet") as HTMLElement;
+      const base = parse(getComputedStyle(surface).backgroundColor);
+      const bg = over(parse(getComputedStyle(row).backgroundColor), base);
+      const fg = parse(getComputedStyle(host).color);
+      const [hi, lo] = [lum(fg), lum(bg)].sort((a, b) => b - a);
+      return {
+        color: getComputedStyle(host).color,
+        ratio: (hi + 0.05) / (lo + 0.05),
+      };
+    });
+  expect(result.color).toBe("rgb(168, 168, 168)");
+  expect(result.ratio).toBeGreaterThanOrEqual(4.5);
+});
