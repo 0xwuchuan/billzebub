@@ -364,6 +364,12 @@
   outline: none;
 }
 
+.switcher-filter:focus-visible {
+  outline: 2px solid var(--bz-focus);
+  outline-offset: 1px;
+  border-radius: var(--bz-radius-control);
+}
+
 .switcher-filter::placeholder {
   color: var(--bz-text-3);
 }
@@ -413,6 +419,11 @@
 
 .switcher-item.is-current {
   background: var(--bz-bg-active);
+}
+
+/* --bz-text-3 on the current-row background is 4.31:1; text-2 is ~5.7:1. */
+.switcher-item.is-current .switcher-item-host {
+  color: var(--bz-text-2);
 }
 
 .switcher-app-item.is-current::before {

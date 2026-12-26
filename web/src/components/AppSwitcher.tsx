@@ -46,6 +46,10 @@ const SWITCHER_INERT_SELECTORS = [
   ".nav-drawer",
 ] as const;
 
+// The desktop rail and the phone nav drawer can each mount an AppSwitcher.
+// Only the first mounted instance listens for G chords, so one chord fires once.
+const chordOwners = new Set<symbol>();
+
 function defaultNavigate(url: string) {
   window.location.assign(url);
 }
@@ -102,6 +106,7 @@ export function AppSwitcher({
 
   useEffect(() => {
     if (!open) return;
+    let pointerDownInsidePopover = false;
     const updatePosition = () => {
       const rect = triggerRef.current?.getBoundingClientRect();
       if (rect) {
@@ -114,6 +119,8 @@ export function AppSwitcher({
     }
     const onPointerDown = (event: PointerEvent) => {
       const target = event.target as Node;
+      pointerDownInsidePopover =
+        popoverRef.current !== null && popoverRef.current.contains(target);
       if (
         !narrow &&
         wrapRef.current !== null &&
@@ -132,18 +139,60 @@ export function AppSwitcher({
         }
       }
     };
+    const onPointerUp = () => {
+      // Let a focusout timeout scheduled by this press observe the flag first.
+      window.setTimeout(() => {
+        pointerDownInsidePopover = false;
+      }, 0);
+    };
     window.addEventListener("pointerdown", onPointerDown);
+    window.addEventListener("pointerup", onPointerUp);
     window.addEventListener("keydown", onKey);
     window.addEventListener("resize", updatePosition);
+    // Capture so scrolls inside nested containers also reposition the popover.
+    window.addEventListener("scroll", updatePosition, true);
+    const onFocusOut = (event: FocusEvent) => {
+      if (narrow) return;
+      const next = event.relatedTarget;
+      const popover = popoverRef.current;
+      if (popover === null) return;
+      if (next instanceof Node) {
+        if (!popover.contains(next)) setOpen(false);
+        return;
+      }
+      // relatedTarget is null when focus moves to <body> (Tab past the last
+      // item) or when a non-focusable area is pressed. Decide after the
+      // pointer sequence settles.
+      window.setTimeout(() => {
+        const active = document.activeElement;
+        if (popoverRef.current !== popover || !popover.isConnected) return;
+        if (active instanceof Node && popover.contains(active)) return;
+        if (pointerDownInsidePopover) return;
+        setOpen(false);
+      }, 0);
+    };
+    const popoverNode = popoverRef.current;
+    popoverNode?.addEventListener("focusout", onFocusOut);
     return () => {
       window.removeEventListener("pointerdown", onPointerDown);
+      window.removeEventListener("pointerup", onPointerUp);
       window.removeEventListener("keydown", onKey);
       window.removeEventListener("resize", updatePosition);
+      window.removeEventListener("scroll", updatePosition, true);
+      popoverNode?.removeEventListener("focusout", onFocusOut);
     };
   }, [open, narrow]);
 
   // Global G chords: G S toggles switcher; G B/P/R/A jump to Bill/Pack/Restock/Account.
   useEffect(() => {
+    const owner = Symbol("switcher-chords");
+    const isOwner = chordOwners.size === 0;
+    chordOwners.add(owner);
+    if (!isOwner) {
+      return () => {
+        chordOwners.delete(owner);
+      };
+    }
     let armedAt = 0;
     const onKey = (event: KeyboardEvent) => {
       if (event.metaKey || event.ctrlKey || event.altKey) return;
@@ -199,7 +248,10 @@ export function AppSwitcher({
       armedAt = key === "g" && !event.repeat ? now : 0;
     };
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    return () => {
+      chordOwners.delete(owner);
+      window.removeEventListener("keydown", onKey);
+    };
   }, [accountUrl, onNavigate]);
 
   async function handleSignOut() {

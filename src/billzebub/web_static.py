@@ -98,6 +98,10 @@ class SpaStaticFiles(StaticFiles):
     """Serve the built SPA, preferring build-time .br/.gz siblings when accepted."""
 
     async def get_response(self, path: str, scope: Scope) -> Response:
+        # Precompressed HTML siblings are build artifacts, not pages: serving
+        # them directly would return compressed bytes as text/html without a nonce.
+        if path.lower().endswith((".html.br", ".html.gz", ".htm.br", ".htm.gz")):
+            raise HTTPException(status_code=404)
         try:
             response = await super().get_response(path, scope)
         except HTTPException as error:

@@ -268,3 +268,74 @@ test("phone 390 switcher sheet: grabber, 44px Close, identity block, inert backg
   }));
   expect(restored).toEqual({ topbar: false, stage: false });
 });
+
+test("phone 390 switcher sheet: Escape closes only the sheet, keeps the nav drawer open, and restores focus to the trigger", async ({
+  page,
+}) => {
+  await page.goto("/?data=one");
+  await page.getByRole("button", { name: "Open navigation" }).tap();
+  const trigger = page
+    .locator("#mobile-nav")
+    .getByRole("button", { name: /Switch app/i });
+  await expect(trigger).toBeVisible();
+  await trigger.tap();
+
+  const sheet = page.getByRole("dialog", { name: "Switch app" });
+  await expect(sheet).toBeVisible();
+
+  await page.keyboard.press("Escape");
+  await expect(sheet).toHaveCount(0);
+  await expect(page.locator(".nav-drawer.open")).toHaveCount(1);
+  await expect(trigger).toBeVisible();
+  await expect(trigger).toBeFocused();
+  expect(
+    await page.evaluate(() => document.activeElement === document.body),
+  ).toBe(false);
+
+  // A second Escape still closes the drawer as before.
+  await page.keyboard.press("Escape");
+  await expect(page.locator(".nav-drawer.open")).toHaveCount(0);
+});
+
+test("phone 390 switcher sheet: current app host text meets AA on the current-row background", async ({
+  page,
+}) => {
+  await page.goto("/?data=one");
+  await page.getByRole("button", { name: "Open navigation" }).tap();
+  await page
+    .locator("#mobile-nav")
+    .getByRole("button", { name: /Switch app/i })
+    .tap();
+  const sheet = page.getByRole("dialog", { name: "Switch app" });
+  await expect(sheet).toBeVisible();
+
+  const result = await sheet
+    .locator(".switcher-item.is-current .switcher-item-host")
+    .evaluate((host) => {
+      const parse = (value: string) =>
+        (value.match(/[\d.]+/g) ?? []).map(Number);
+      const over = (top: number[], bottom: number[]) => {
+        const alpha = top.length > 3 ? top[3] : 1;
+        return [0, 1, 2].map((i) => top[i] * alpha + bottom[i] * (1 - alpha));
+      };
+      const lum = (rgb: number[]) => {
+        const [r, g, b] = rgb.map((c) => {
+          const s = c / 255;
+          return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+        });
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+      };
+      const row = host.closest(".switcher-item") as HTMLElement;
+      const surface = host.closest(".switcher-sheet") as HTMLElement;
+      const base = parse(getComputedStyle(surface).backgroundColor);
+      const bg = over(parse(getComputedStyle(row).backgroundColor), base);
+      const fg = parse(getComputedStyle(host).color);
+      const [hi, lo] = [lum(fg), lum(bg)].sort((a, b) => b - a);
+      return {
+        color: getComputedStyle(host).color,
+        ratio: (hi + 0.05) / (lo + 0.05),
+      };
+    });
+  expect(result.color).toBe("rgb(168, 168, 168)");
+  expect(result.ratio).toBeGreaterThanOrEqual(4.5);
+});

@@ -110,6 +110,12 @@ export function AppShell({
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
       if (event.key === "Escape") {
+        // The switcher sheet sits above the nav drawer and handles its own
+        // Escape; closing the drawer too would unmount the switcher trigger
+        // and drop focus to <body>.
+        if (document.querySelector(".switcher-sheet") !== null) {
+          return;
+        }
         setNavOpen(false);
         return;
       }

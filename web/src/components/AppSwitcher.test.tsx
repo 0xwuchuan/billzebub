@@ -131,4 +131,31 @@ describe("AppSwitcher", () => {
     expect(document.querySelector(".stage")).not.toHaveAttribute("inert");
     expect(document.querySelector(".nav-drawer")).not.toHaveAttribute("inert");
   });
+
+  it("handles G chords once when the rail and the phone drawer both mount a switcher", () => {
+    setNarrow(true);
+    const onNavigate = vi.fn();
+    render(
+      <div>
+        <AppSwitcher onNavigate={onNavigate} />
+        <AppSwitcher onNavigate={onNavigate} />
+      </div>,
+    );
+
+    fireEvent.keyDown(window, { key: "g" });
+    fireEvent.keyDown(window, { key: "s" });
+    expect(screen.getAllByRole("dialog", { name: "Switch app" })).toHaveLength(
+      1,
+    );
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(
+      screen.queryByRole("dialog", { name: "Switch app" }),
+    ).not.toBeInTheDocument();
+
+    fireEvent.keyDown(window, { key: "g" });
+    fireEvent.keyDown(window, { key: "p" });
+    expect(onNavigate).toHaveBeenCalledTimes(1);
+    expect(onNavigate).toHaveBeenCalledWith("https://pack.wuchuan.xyz/");
+  });
 });

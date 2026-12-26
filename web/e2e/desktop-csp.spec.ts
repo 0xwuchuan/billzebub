@@ -103,7 +103,6 @@ test.describe("strict CSP & Trusted Types on built SPA", () => {
   test("built SPA runs cleanly under strict CSP; blocks inline script, eval, Trusted Types, framing, and Turnstile outside /signin", async ({
     page,
   }) => {
-    const violations: string[] = [];
     const pageErrors: string[] = [];
     page.on("pageerror", (err) => pageErrors.push(err.message));
 
@@ -310,8 +309,6 @@ test.describe("strict CSP & Trusted Types on built SPA", () => {
     await page.waitForTimeout(300);
     const framed = page.frameLocator("#target");
     await expect(framed.locator("#root")).toHaveCount(0);
-
-    expect(violations).toEqual([]);
   });
 
   test("/signin runs cleanly with Turnstile carve-out under strict CSP + Trusted Types", async ({

@@ -259,3 +259,64 @@ test("desktop switcher: 340px popover, identity block, chord hints, aria-actived
   await expect(dialog).toHaveCount(0);
   await expect(trigger).toBeFocused();
 });
+
+test("desktop switcher: current app host meets AA, filter shows focus, Tab out closes the popover", async ({
+  page,
+}) => {
+  await page.goto("/?data=one");
+  const trigger = page.getByRole("button", { name: /Switch app/i });
+  await trigger.click();
+  const dialog = page.getByRole("dialog", { name: "Switch app" });
+  await expect(dialog).toBeVisible();
+
+  const contrast = await dialog
+    .locator(".switcher-item.is-current .switcher-item-host")
+    .evaluate((host) => {
+      const parse = (value: string) =>
+        (value.match(/[\d.]+/g) ?? []).map(Number);
+      const over = (top: number[], bottom: number[]) => {
+        const alpha = top.length > 3 ? top[3] : 1;
+        return [0, 1, 2].map((i) => top[i] * alpha + bottom[i] * (1 - alpha));
+      };
+      const lum = (rgb: number[]) => {
+        const [r, g, b] = rgb.map((c) => {
+          const s = c / 255;
+          return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+        });
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+      };
+      const row = host.closest(".switcher-item") as HTMLElement;
+      const surface = host.closest(".switcher-popover") as HTMLElement;
+      const base = parse(getComputedStyle(surface).backgroundColor);
+      const bg = over(parse(getComputedStyle(row).backgroundColor), base);
+      const fg = parse(getComputedStyle(host).color);
+      const [hi, lo] = [lum(fg), lum(bg)].sort((a, b) => b - a);
+      return {
+        color: getComputedStyle(host).color,
+        ratio: (hi + 0.05) / (lo + 0.05),
+      };
+    });
+  expect(contrast.color).toBe("rgb(168, 168, 168)");
+  expect(contrast.ratio).toBeGreaterThanOrEqual(4.5);
+
+  const filter = page.getByRole("combobox", { name: "Switch app" });
+  await expect(filter).toBeFocused();
+  const focusStyle = await filter.evaluate((el) => {
+    const cs = getComputedStyle(el);
+    return {
+      visible: el.matches(":focus-visible"),
+      style: cs.outlineStyle,
+      width: cs.outlineWidth,
+    };
+  });
+  expect(focusStyle.visible).toBe(true);
+  expect(focusStyle.style).toBe("solid");
+  expect(parseFloat(focusStyle.width)).toBeGreaterThanOrEqual(2);
+
+  // Tab through the popover's focusable items; leaving it closes it.
+  for (let i = 0; i < 8; i++) {
+    if ((await dialog.count()) === 0) break;
+    await page.keyboard.press("Tab");
+  }
+  await expect(dialog).toHaveCount(0);
+});
