@@ -5,6 +5,7 @@ Tailscale cutover flag, CSRF, and bill-internal export/delete.
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -805,7 +806,10 @@ def test_spa_fallback_serves_signin_from_built_dist(tmp_path: Any) -> None:
     for path in ("/signin", "/signin/", "/settings"):
         r = client.get(path)
         assert r.status_code == 200, path
-        assert r.content == index, path
+        csp = r.headers["content-security-policy"]
+        assert "script-src 'nonce-" in csp
+        stripped = re.sub(r' nonce="[^"]+"', "", r.text).encode("utf-8")
+        assert stripped == index, path
         assert r.headers["content-type"].startswith("text/html")
     assert client.get("/assets/does-not-exist.js").status_code == 404
     assert client.get("/missing.png").status_code == 404

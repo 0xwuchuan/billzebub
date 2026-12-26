@@ -1,6 +1,6 @@
 import { useEffect, useId, useState, type ReactNode } from "react";
 
-import type { FinancialAccount } from "../api";
+import type { FinancialAccount, OwnerIdentity } from "../api";
 import { groupedAccounts } from "../lib/accounts";
 import type { Route, RoutePage } from "../lib/route";
 import { titleFor } from "../lib/route";
@@ -44,6 +44,7 @@ type AppShellProps = {
   reviewCount: number;
   reviewBlocking: boolean;
   proposedCount: number;
+  identity?: OwnerIdentity | null;
   accounts: FinancialAccount[];
   selectedAccountId: string;
   error: string | null;
@@ -58,6 +59,7 @@ export function AppShell({
   reviewCount,
   reviewBlocking,
   proposedCount,
+  identity = null,
   accounts,
   selectedAccountId,
   error,
@@ -135,6 +137,7 @@ export function AppShell({
       </a>
       <aside className="rail" aria-label="Daily navigation">
         <RailContent
+          identity={identity}
           dailyItems={dailyItems}
           settingsItem={settingsItem}
           accounts={accounts}
@@ -207,6 +210,7 @@ export function AppShell({
               </button>
             </div>
             <RailContent
+              identity={identity}
               dailyItems={dailyItems}
               settingsItem={settingsItem}
               accounts={accounts}
@@ -226,6 +230,7 @@ export function AppShell({
 }
 
 function RailContent({
+  identity,
   dailyItems,
   settingsItem,
   accounts,
@@ -234,6 +239,7 @@ function RailContent({
   onNavigate,
   onSelectAccount,
 }: {
+  identity: OwnerIdentity | null;
   dailyItems: NavItem[];
   settingsItem: NavItem;
   accounts: FinancialAccount[];
@@ -246,7 +252,7 @@ function RailContent({
   return (
     <>
       <div className="rail-body">
-        <AppSwitcher />
+        <AppSwitcher identity={identity} />
         <div className="rail-group">
           {dailyItems.map((item) => (
             <RailItem

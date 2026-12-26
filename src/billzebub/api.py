@@ -45,6 +45,7 @@ from billzebub.card_payments import CardPaymentWire
 from billzebub.categories import CategoryCatalog, CategoryError, CategoryRecord, CategoryUpdate
 from billzebub.category_spend import CategorySpendError, CategorySpendReport
 from billzebub.config import Settings
+from billzebub.csp import SecurityHeadersMiddleware
 from billzebub.financial_account_aliases import (
     FinancialAccountAliasError,
     FinancialAccountAliases,
@@ -875,6 +876,7 @@ class Runtime:
     assertion_verifier: AssertionVerifier | None
     identity_rp: IdentityRpClient | None
     auth_rate_limiter: AuthRateLimiter
+    upload_rate_limiter: AuthRateLimiter
     bill_internal_account: BillInternalAccountService | None
 
 
@@ -925,6 +927,7 @@ def create_app(
     assertion_verifier: AssertionVerifier | None = None,
     identity_rp: IdentityRpClient | None = None,
     auth_rate_limiter: AuthRateLimiter | None = None,
+    upload_rate_limiter: AuthRateLimiter | None = None,
     bill_internal_account: BillInternalAccountService | None = None,
 ) -> FastAPI:
     """Build the HTTP process without creating hidden global dependencies."""
@@ -1052,6 +1055,8 @@ def create_app(
         identity_rp=resolved_identity_rp,
         auth_rate_limiter=auth_rate_limiter
         or AuthRateLimiter(limit=resolved_settings.auth_rate_limit_per_10min),
+        upload_rate_limiter=upload_rate_limiter
+        or AuthRateLimiter(limit=resolved_settings.upload_rate_limit_per_10min),
         bill_internal_account=resolved_bill_internal_account,
     )
 
@@ -1217,6 +1222,7 @@ def create_app(
 
     @app.post("/api/auth/token-session", status_code=201)
     def create_token_session(request: Request, response: Response) -> dict[str, Any]:
+        _check_auth_rate(request, "token-session")
         principal = personal_principal(request, via="bearer")
         if principal.platform_user_id is not None:
             raise ProblemError(
@@ -1244,6 +1250,7 @@ def create_app(
 
     @app.delete("/api/auth/token-session", status_code=204)
     def delete_token_session(request: Request) -> Response:
+        _check_auth_rate(request, "token-session")
         personal_principal(request, via="session")
         check_browser_csrf(request)
         api_token_resource().revoke_session(request.cookies["bzb_token_session"])
@@ -1281,6 +1288,16 @@ def create_app(
                 429,
                 "rate_limited",
                 "Too many requests. Try again shortly.",
+                headers={"Retry-After": str(retry)},
+            )
+
+    def _check_upload_rate(request: Request, bucket: str) -> None:
+        retry = runtime.upload_rate_limiter.check(f"{bucket}:{_client_ip(request)}")
+        if retry:
+            raise ProblemError(
+                429,
+                "rate_limited",
+                "Too many upload requests. Try again shortly.",
                 headers={"Retry-After": str(retry)},
             )
 
@@ -1431,6 +1448,7 @@ def create_app(
     @app.post("/api/auth/signout", status_code=204)
     def bill_signout(request: Request) -> Response:
         check_browser_csrf(request)
+        _check_auth_rate(request, "signout")
         if runtime.bill_sessions is not None and BILL_SESSION_COOKIE in request.cookies:
             runtime.bill_sessions.revoke(request.cookies[BILL_SESSION_COOKIE])
         response = Response(status_code=204, headers={"Cache-Control": "no-store"})
@@ -1638,6 +1656,7 @@ def create_app(
         request: Request,
         response: Response,
     ) -> dict[str, Any]:
+        _check_auth_rate(request, "device-revoke")
         identity = owner(request)
         manager = api_token_resource()
         revoked = manager.revoke_for_owner(token_id, identity.login, device_tokens_only=True)
@@ -1866,6 +1885,7 @@ def create_app(
         principal: TokenPrincipal = shortcut_claim_creator_dependency,
         capture: AppleWalletRuntime = apple_wallet_capture_dependency,
     ) -> JSONResponse:
+        _check_upload_rate(request, "apple-wallet-upload")
         if request.headers.get("content-type", "").split(";", 1)[0].strip() != "application/json":
             raise ProblemError(
                 status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
@@ -1908,9 +1928,11 @@ def create_app(
     @app.post("/api/v1/ingestions/financial-accounts/{account_id}/reconcile", status_code=202)
     def reconcile_financial_account(
         account_id: UUID,
+        request: Request,
         _identity: OwnerIdentity = browser_mutation_dependency,
         bootstrap: AccountBootstrapRuntime = account_bootstrap_dependency,
     ) -> dict[str, bool]:
+        _check_upload_rate(request, "reconcile-upload")
         try:
             bootstrap.get(account_id)
         except FinancialAccountSetupError:
@@ -1950,9 +1972,11 @@ def create_app(
         response_model=ImportDismissFailedWire,
     )
     def dismiss_failed_imports(
+        request: Request,
         _identity: OwnerIdentity = browser_mutation_dependency,
         catalog: ImportCatalogRuntime = imports_dependency,
     ) -> ImportDismissFailedWire:
+        _check_upload_rate(request, "imports-dismiss")
         return ImportDismissFailedWire(dismissed_count=catalog.dismiss_failed())
 
     @app.get("/api/v1/imports/{extraction_id}", tags=["imports"], response_model=None)
@@ -1978,6 +2002,7 @@ def create_app(
         _identity: OwnerIdentity = browser_mutation_dependency,
         catalog: ImportCatalogRuntime = imports_dependency,
     ) -> ImportRecord:
+        _check_upload_rate(request, "imports-dismiss")
         try:
             return _public_import(catalog.dismiss(extraction_id), request)
         except ImportNotFoundError as error:
@@ -2843,6 +2868,7 @@ def create_app(
         excluded_prefixes=UNCOMPRESSED_CREDENTIAL_PREFIXES,
     )
     app.add_middleware(EnsureAcceptEncodingVary)
+    app.add_middleware(SecurityHeadersMiddleware)
     app.add_middleware(RequestTimingMiddleware)
 
     @app.middleware("http")

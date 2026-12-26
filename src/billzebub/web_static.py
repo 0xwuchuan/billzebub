@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 import stat
 from mimetypes import guess_type
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 
 from starlette.datastructures import Headers
 from starlette.exceptions import HTTPException
@@ -13,6 +13,8 @@ from starlette.middleware.gzip import GZipMiddleware
 from starlette.responses import FileResponse, Response
 from starlette.staticfiles import NotModifiedResponse, StaticFiles
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
+
+from billzebub.csp import build_html_csp, generate_nonce, inject_script_nonce, is_signin_path
 
 IMMUTABLE_CACHE_CONTROL = "public, max-age=31536000, immutable"
 REVALIDATE_CACHE_CONTROL = "no-cache"
@@ -120,6 +122,24 @@ class SpaStaticFiles(StaticFiles):
         request_headers = Headers(scope=scope)
         original = os.fspath(full_path)
         url_path = str(scope.get("path", ""))
+
+        if Path(original).suffix.lower() in {".html", ".htm"}:
+            raw_html = Path(original).read_text(encoding="utf-8")
+            nonce = generate_nonce()
+            rendered = inject_script_nonce(raw_html, nonce)
+            csp = build_html_csp(nonce, allow_turnstile=is_signin_path(url_path))
+            return Response(
+                content=rendered.encode("utf-8"),
+                status_code=status_code,
+                media_type="text/html; charset=utf-8",
+                headers={
+                    "Cache-Control": REVALIDATE_CACHE_CONTROL,
+                    "Content-Security-Policy": csp,
+                    "X-Content-Type-Options": "nosniff",
+                    "X-Frame-Options": "DENY",
+                    "Referrer-Policy": "same-origin",
+                },
+            )
 
         compressible = is_compressible(original) and not original.endswith((".br", ".gz"))
         encoding: str | None = None

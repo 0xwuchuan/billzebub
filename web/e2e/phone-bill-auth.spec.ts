@@ -195,3 +195,76 @@ test("phone 390: Change email lets a corrected address send during the resend co
     "third@example.com",
   ]);
 });
+
+test("phone 390 switcher sheet: grabber, 44px Close, identity block, inert background, focus trap", async ({
+  page,
+}) => {
+  const slice4Shots = process.env.SLICE4_SHOTS_DIR ?? "";
+  await page.goto("/?data=one");
+  await page.getByRole("button", { name: "Open navigation" }).tap();
+  const trigger = page
+    .locator("#mobile-nav")
+    .getByRole("button", { name: /Switch app/i });
+  await expect(trigger).toBeVisible();
+  await trigger.tap();
+
+  const sheet = page.getByRole("dialog", { name: "Switch app" });
+  await expect(sheet).toBeVisible();
+  await expect(sheet.locator(".switcher-sheet-grabber")).toBeVisible();
+  await expect(sheet.getByTestId("switcher-identity")).toContainText(
+    "Example Owner",
+  );
+
+  // Close button tap target >= 44x44
+  const closeBtn = sheet.getByRole("button", { name: "Close" });
+  const closeBox = await closeBtn.boundingBox();
+  expect(closeBox).not.toBeNull();
+  expect(closeBox!.width).toBeGreaterThanOrEqual(44);
+  expect(closeBox!.height).toBeGreaterThanOrEqual(44);
+
+  // Background is inert while sheet is open; sheet itself is not inert
+  const inertCheck = await page.evaluate(() => ({
+    topbar: document.querySelector(".topbar")?.hasAttribute("inert") ?? false,
+    stage: document.querySelector(".stage")?.hasAttribute("inert") ?? false,
+    navDrawer:
+      document.querySelector(".nav-drawer")?.hasAttribute("inert") ?? false,
+    sheetInert:
+      document.querySelector(".switcher-sheet")?.closest("[inert]") !== null,
+  }));
+  expect(inertCheck).toEqual({
+    topbar: true,
+    stage: true,
+    navDrawer: true,
+    sheetInert: false,
+  });
+
+  // Focus moved into the sheet and Tab stays trapped inside
+  const focusedInside = await page.evaluate(() => {
+    const sheetEl = document.querySelector(".switcher-sheet");
+    return Boolean(sheetEl && sheetEl.contains(document.activeElement));
+  });
+  expect(focusedInside).toBe(true);
+  for (let i = 0; i < 8; i++) {
+    await page.keyboard.press("Tab");
+    const stillInside = await page.evaluate(() => {
+      const sheetEl = document.querySelector(".switcher-sheet");
+      return Boolean(sheetEl && sheetEl.contains(document.activeElement));
+    });
+    expect(stillInside).toBe(true);
+  }
+
+  if (slice4Shots) {
+    await page.screenshot({
+      path: slice4Shots + "/switcher-mobile-390.png",
+      fullPage: false,
+    });
+  }
+
+  await closeBtn.tap();
+  await expect(sheet).toHaveCount(0);
+  const restored = await page.evaluate(() => ({
+    topbar: document.querySelector(".topbar")?.hasAttribute("inert") ?? false,
+    stage: document.querySelector(".stage")?.hasAttribute("inert") ?? false,
+  }));
+  expect(restored).toEqual({ topbar: false, stage: false });
+});

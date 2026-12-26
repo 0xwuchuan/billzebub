@@ -58,6 +58,7 @@ class Settings(BaseSettings):
     turnstile_site_key: str | None = None
     apps_shell_url: str = "https://apps.wuchuan.xyz"
     auth_rate_limit_per_10min: int = Field(default=30, ge=1)
+    upload_rate_limit_per_10min: int = Field(default=60, ge=1)
     api_token_rate_limit_per_minute: int = Field(default=120, ge=1)
     api_token_session_minutes: int = Field(default=30, ge=1, le=30)
     worker_poll_seconds: float = Field(default=1.0, gt=0, le=60)

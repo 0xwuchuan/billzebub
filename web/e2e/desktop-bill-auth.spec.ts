@@ -200,3 +200,62 @@ test("desktop /signin: disabled submit keeps full opacity, resend uses a fresh T
   expect(tokens[1]).toBeTruthy();
   expect(tokens[1]).not.toBe(tokens[0]);
 });
+
+test("desktop switcher: 340px popover, identity block, chord hints, aria-activedescendant, and input guard", async ({
+  page,
+}) => {
+  const slice4Shots = process.env.SLICE4_SHOTS_DIR ?? "";
+  await page.goto("/?data=one");
+  const trigger = page.getByRole("button", { name: /Switch app/i });
+  await expect(trigger).toBeVisible();
+  await trigger.click();
+
+  const dialog = page.getByRole("dialog", { name: "Switch app" });
+  await expect(dialog).toBeVisible();
+  const box = await dialog.boundingBox();
+  expect(box).not.toBeNull();
+  expect(Math.round(box!.width)).toBe(340);
+  // Popover must not be clipped by the 264px rail: the right-most chord hint must be visible inside the viewport.
+  const chordBox = await dialog
+    .locator(".switcher-chord")
+    .first()
+    .boundingBox();
+  expect(chordBox).not.toBeNull();
+  expect(chordBox!.x + chordBox!.width).toBeLessThanOrEqual(
+    box!.x + box!.width,
+  );
+
+  // Identity block and chord hints
+  const identity = page.getByTestId("switcher-identity");
+  await expect(identity).toBeVisible();
+  await expect(identity).toContainText("Example Owner");
+  await expect(identity).toContainText("example.owner@example.com");
+  await expect(dialog).toContainText("Account & security");
+  await expect(dialog.locator(".switcher-chord")).toHaveCount(4);
+
+  // aria-activedescendant updates with arrow keys
+  const combobox = page.getByRole("combobox", { name: "Switch app" });
+  await expect(combobox).toHaveAttribute(
+    "aria-activedescendant",
+    "bill-switcher-opt-bill",
+  );
+  await page.keyboard.press("ArrowDown");
+  await expect(combobox).toHaveAttribute(
+    "aria-activedescendant",
+    "bill-switcher-opt-pack",
+  );
+
+  if (slice4Shots) {
+    await page.screenshot({
+      path: slice4Shots + "/switcher-desktop-1440.png",
+      fullPage: false,
+    });
+  }
+
+  // Typing G P inside the filter input must not trigger navigation
+  await combobox.fill("gp");
+  await expect(combobox).toHaveValue("gp");
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  await expect(trigger).toBeFocused();
+});

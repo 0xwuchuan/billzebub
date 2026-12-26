@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
+
+import { trustedTurnstileScriptUrl } from "../lib/trustedTypes";
 import { createPortal } from "react-dom";
 
 import {
@@ -62,6 +64,15 @@ export function SignInPage() {
   );
   const [emailRetryIn, setEmailRetryIn] = useState(0);
   const emailRetryTimer = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (emailRetryTimer.current !== null) {
+        window.clearInterval(emailRetryTimer.current);
+        emailRetryTimer.current = null;
+      }
+    };
+  }, []);
   const emailRef = useRef<HTMLInputElement | null>(null);
   const otpRef = useRef<HTMLInputElement | null>(null);
 
@@ -121,8 +132,7 @@ export function SignInPage() {
       return removeWidget;
     }
     const script = document.createElement("script");
-    script.src =
-      "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";
+    script.src = trustedTurnstileScriptUrl();
     script.async = true;
     script.defer = true;
     script.onload = renderWidget;
